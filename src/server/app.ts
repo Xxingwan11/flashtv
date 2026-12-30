@@ -7,7 +7,7 @@ import { EmbyClient, type FetchFn } from "./engine/emby.js";
 import { filterM3u8 } from "./engine/m3u8.js";
 import { MaccmsClient } from "./engine/maccms.js";
 import type { MetricsTracker } from "./engine/metrics.js";
-import { MAX_KEY_BYTES, MAX_M3U8_BYTES, SafeFetchError, safeFetchBytes, safeFetchText } from "./engine/safe_fetch.js";
+import { MAX_KEY_BYTES, MAX_M3U8_BYTES, MAX_SEG_BYTES, SafeFetchError, safeFetchBytes, safeFetchText } from "./engine/safe_fetch.js";
 import { TokenBucketLimiter, verifyM3u8Signature, verifySessionToken } from "./engine/security.js";
 import { registerDetail } from "./routes/detail.js";
 import { registerLibrary } from "./routes/library.js";
@@ -44,6 +44,7 @@ const PUBLIC_PATHS = new Set([
   "/api/site/config",
   "/api/m3u8",
   "/api/m3u8/key",
+  "/api/m3u8/seg",
 ]);
 
 const isPublicPath = (path: string): boolean =>
@@ -153,7 +154,9 @@ export function createApp(opts: CreateAppOptions): Hono {
         : false;
       if (!ok) return c.json({ error: "invalid signature" }, 403);
     }
-    const cached = opts.cache?.get(url);
+    const tsRelayCached = c.req.query("ts") === "1";
+    const cacheKey = tsRelayCached ? `ts=1 ${url}` : url;
+    const cached = opts.cache?.get(cacheKey);
     if (cached !== undefined) {
       return new Response(cached, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } });
     }
@@ -170,13 +173,16 @@ export function createApp(opts: CreateAppOptions): Hono {
       }
       return c.json({ error: "fetch failed" }, 502);
     }
+    const tsRelay = c.req.query("ts") === "1";
     const siteConfig = await opts.storage.getSiteConfig().catch(() => null);
     const filtered = filterM3u8(text, finalUrl, {
       adHosts: siteConfig?.m3u8AdRules ?? [],
       rewriteKeyUri: (u) => `/api/m3u8/key?url=${encodeURIComponent(u)}`,
-      rewriteVariantUri: (u) => `/api/m3u8?url=${encodeURIComponent(u)}`,
+      rewriteVariantUri: (u) =>
+        tsRelay ? `/api/m3u8?ts=1&url=${encodeURIComponent(u)}` : `/api/m3u8?url=${encodeURIComponent(u)}`,
+      ...(tsRelay ? { rewriteSegmentUri: (u: string) => `/api/m3u8/seg?url=${encodeURIComponent(u)}` } : {}),
     });
-    opts.cache?.set(url, filtered);
+    opts.cache?.set(tsRelay ? `ts=1 ${url}` : url, filtered);
     return new Response(filtered, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } });
   });
 
@@ -206,6 +212,43 @@ export function createApp(opts: CreateAppOptions): Hono {
         headers: {
           "Content-Type": "application/octet-stream",
           "Cache-Control": "private, max-age=3600",
+        },
+      });
+    } catch (err) {
+      if (err instanceof SafeFetchError) {
+        const status = err.status === 403 || err.status === 413 ? err.status : 502;
+        return c.json({ error: err.message }, status as 403 | 413 | 502);
+      }
+      return c.json({ error: "fetch failed" }, 502);
+    }
+  });
+
+  // SSRF-guarded .ts segment relay (12MB cap) for 高速中继 playback.
+  app.get("/api/m3u8/seg", async (c) => {
+    const ctx = c as unknown as Context<{ Variables: Vars }>;
+    const uid = ctx.get("uid");
+    if (!m3u8Limiter.allow(uid ? `u:${uid}` : `ip:${clientIp(c)}`)) {
+      return c.json({ error: "too many requests" }, 429);
+    }
+    const url = (c.req.query("url") ?? "").trim();
+    if (!url) return c.json({ error: "missing url" }, 400);
+    if (!isAllowedUntrustedUrl(url)) return c.json({ error: "blocked url" }, 403);
+    if (opts.requireSignedM3u8 && !ctx.get("role")) {
+      const exp = Number(c.req.query("exp") ?? "");
+      const sig = c.req.query("sig") ?? "";
+      const ok = sig ? await verifyM3u8Signature(signingSecret, url, exp, sig).catch(() => false) : false;
+      if (!ok) return c.json({ error: "invalid signature" }, 403);
+    }
+    try {
+      const { bytes } = await safeFetchBytes(url, {
+        maxBytes: MAX_SEG_BYTES,
+        fetcher: opts.fetcher,
+        headers: { "User-Agent": "Mozilla/5.0" },
+      });
+      return new Response(new Uint8Array(bytes), {
+        headers: {
+          "Content-Type": "video/mp2t",
+          "Cache-Control": "private, max-age=600",
         },
       });
     } catch (err) {

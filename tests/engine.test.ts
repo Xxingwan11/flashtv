@@ -83,6 +83,62 @@ describe("filterM3u8", () => {
     const src = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlow.m3u8";
     expect(filterM3u8(src, "https://cdn.test/master.m3u8")).toBe(src);
   });
+
+  it("resolves + rewrites master variant URIs through the relay", () => {
+    const src = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlow.m3u8";
+    const out = filterM3u8(src, "https://cdn.test/hls/master.m3u8", {
+      rewriteVariantUri: (u) => `/api/m3u8?ts=1&url=${encodeURIComponent(u)}`,
+    });
+    expect(out).toContain(`/api/m3u8?ts=1&url=${encodeURIComponent("https://cdn.test/hls/low.m3u8")}`);
+  });
+
+  it("resolves + rewrites relative #EXT-X-KEY URIs", () => {
+    const src = [
+      "#EXTM3U",
+      '#EXT-X-KEY:METHOD=AES-128,URI="key.key"',
+      "#EXTINF:8.0,",
+      "seg1.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const out = filterM3u8(src, "https://cdn.test/hls/index.m3u8", {
+      rewriteKeyUri: (u) => `/api/m3u8/key?url=${encodeURIComponent(u)}`,
+    });
+    expect(out).toContain(`/api/m3u8/key?url=${encodeURIComponent("https://cdn.test/hls/key.key")}`);
+    expect(out).toContain("https://cdn.test/hls/seg1.ts");
+  });
+
+  it("rewrites media segments through /api/m3u8/seg", () => {
+    const src = ["#EXTM3U", "#EXTINF:8.0,", "seg1.ts", "#EXTINF:8.0,", "seg2.ts", "#EXT-X-ENDLIST"].join("\n");
+    const out = filterM3u8(src, "https://cdn.test/hls/index.m3u8", {
+      rewriteSegmentUri: (u) => `/api/m3u8/seg?url=${encodeURIComponent(u)}`,
+    });
+    expect(out).toContain(`/api/m3u8/seg?url=${encodeURIComponent("https://cdn.test/hls/seg1.ts")}`);
+    expect(out).toContain(`/api/m3u8/seg?url=${encodeURIComponent("https://cdn.test/hls/seg2.ts")}`);
+  });
+
+  it("falls back to the resolved playlist when ad filtering would drop everything", () => {
+    const src = [
+      "#EXTM3U",
+      "#EXTINF:8.0,",
+      "https://cdn.test/a.ts",
+      "#EXTINF:8.0,",
+      "https://cdn.test/b.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const out = filterM3u8(src, "https://cdn.test/index.m3u8", { adHosts: ["cdn.test"] });
+    expect(out).toContain("https://cdn.test/a.ts");
+    expect(out).toContain("https://cdn.test/b.ts");
+    expect(out).toContain("#EXTINF");
+  });
+
+  it("applies segment rewrite in the ad-filter safety fallback", () => {
+    const src = ["#EXTM3U", "#EXTINF:8.0,", "https://cdn.test/a.ts", "#EXT-X-ENDLIST"].join("\n");
+    const out = filterM3u8(src, "https://cdn.test/index.m3u8", {
+      adHosts: ["cdn.test"],
+      rewriteSegmentUri: (u) => `/api/m3u8/seg?url=${encodeURIComponent(u)}`,
+    });
+    expect(out).toContain(`/api/m3u8/seg?url=${encodeURIComponent("https://cdn.test/a.ts")}`);
+  });
 });
 
 describe("parsePlayUrl", () => {
@@ -116,6 +172,21 @@ describe("parsePlayUrl", () => {
   it("returns [] when only HTML player links exist", () => {
     expect(parsePlayUrl("第1集$https://play.site/share/abc123#第2集$https://play.site/share/def456")).toEqual([]);
     expect(parsePlayUrl("")).toEqual([]);
+  });
+
+  it("handles dirty samples: $$$ HTML + tokenized .m3u8 + uppercase .M3U8 + duplicates", () => {
+    const html = "第1集$https://play.site/share/abc123#第2集$https://play.site/share/def456";
+    const dirty =
+      "第1集$https://cdn.test/a.m3u8?token=1#第2集$https://cdn.test/B.M3U8#第2集重播$https://cdn.test/B.M3U8#广告$https://play.site/share/xyz";
+    const out = parsePlayUrl(`${html}$$$${dirty}`);
+    expect(out.map((e) => e.url)).toEqual(["https://cdn.test/a.m3u8?token=1", "https://cdn.test/B.M3U8"]);
+  });
+
+  it("dedupes case-variant .M3U8 groups by largest m3u8 group", () => {
+    const small = "第1集$https://cdn.test/a.M3U8?x=1";
+    const big = "第1集$https://cdn.test/a.M3U8?x=1#第2集$https://cdn.test/b.M3U8#第3集$https://play.site/share/z";
+    const out = parsePlayUrl(`${small}$$$${big}`);
+    expect(out.map((e) => e.url)).toEqual(["https://cdn.test/a.M3U8?x=1", "https://cdn.test/b.M3U8"]);
   });
 });
 

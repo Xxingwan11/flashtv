@@ -9,6 +9,8 @@ export interface M3u8FilterOptions {
   rewriteKeyUri?: (absUrl: string) => string;
   /** Rewrite resolved master-playlist variant URI (e.g. through /api/m3u8). */
   rewriteVariantUri?: (absUrl: string) => string;
+  /** Rewrite resolved media segment URI (e.g. through /api/m3u8/seg). */
+  rewriteSegmentUri?: (absUrl: string) => string;
 }
 
 const EXTINF_RE = /^#EXTINF:([0-9.]+)/;
@@ -114,6 +116,14 @@ export function filterM3u8(content: string, baseUrl: string, opts: M3u8FilterOpt
     for (let i = start!; i < end!; i++) drop[i] = true;
   });
 
+  // Safety fallback against over-aggressive ad filtering: never return an
+  // empty playlist when the input actually had segments.
+  const inputSegments = lines.filter((l) => EXTINF_RE.test(l.trim())).length;
+  const keptSegments = lines.filter((_, i) => !drop[i] && EXTINF_RE.test(lines[i]!.trim())).length;
+  if (inputSegments > 0 && keptSegments === 0) {
+    return applySegmentRewrite(lines, opts.rewriteSegmentUri).join("\n");
+  }
+
   // 3. Drop a DISCONTINUITY left dangling between two drops / at list edges.
   const kept = lines.filter((_, i) => !drop[i]);
   const out: string[] = [];
@@ -130,5 +140,15 @@ export function filterM3u8(content: string, baseUrl: string, opts: M3u8FilterOpt
     if (prevIsBoundary || next === "" || next === "#EXT-X-DISCONTINUITY" || next.startsWith("#EXT-X-ENDLIST")) continue;
     out.push(kept[i]!);
   }
-  return out.join("\n");
+  return applySegmentRewrite(out, opts.rewriteSegmentUri).join("\n");
+}
+
+/** Rewrite non-comment media segment lines (already resolved to absolute URLs). */
+function applySegmentRewrite(lines: string[], rw?: (absUrl: string) => string): string[] {
+  if (!rw) return lines;
+  return lines.map((line) => {
+    const t = line.trim();
+    if (t === "" || t.startsWith("#")) return line;
+    return rw(line);
+  });
 }

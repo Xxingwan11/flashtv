@@ -3,6 +3,7 @@ import { isAllowedUntrustedUrl } from "../../shared/schema.js";
 export const MAX_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_M3U8_BYTES = 1 * 1024 * 1024;
 export const MAX_KEY_BYTES = 4096;
+export const MAX_SEG_BYTES = 12 * 1024 * 1024;
 
 export class SafeFetchError extends Error {
   constructor(

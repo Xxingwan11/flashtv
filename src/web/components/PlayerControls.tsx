@@ -17,6 +17,8 @@ interface Props {
   proxy: boolean;
   isEmby: boolean;
   onToggleProxy: () => void;
+  tsRelay: boolean;
+  onToggleTsRelay: () => void;
   danmakuAvailable: boolean;
   danmakuOn: boolean;
   danmakuCount: number;
@@ -42,6 +44,20 @@ export function PlayerControls(p: Props) {
             <span className="rounded-md bg-[#F59E0B] px-1.5 py-0.5 text-[10px] font-semibold text-[#0B0D12]">
               Emby 4K
             </span>
+          )}
+          {p.proxy && (
+            <button
+              type="button"
+              onClick={p.onToggleTsRelay}
+              aria-pressed={p.tsRelay}
+              title="经服务器中继 .ts 分片（失败自动回退直连）"
+              className={`flex items-center gap-1.5 rounded-full border border-white/[0.08] px-3 py-1.5 transition-colors ${
+                p.tsRelay ? "bg-white/[0.08] text-white" : "text-[#94A3B8] hover:text-white"
+              }`}
+            >
+              <Zap className={`h-3.5 w-3.5 ${p.tsRelay ? "text-[#F59E0B]" : ""}`} />
+              高速中继
+            </button>
           )}
           {p.danmakuAvailable && (
             <button
