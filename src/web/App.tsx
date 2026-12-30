@@ -90,6 +90,11 @@ export function App() {
 
   useEffect(() => {
     void refreshAll();
+    const t = setTimeout(() => {
+      void import("artplayer").catch(() => undefined);
+      void import("hls.js").catch(() => undefined);
+    }, 1200);
+    return () => clearTimeout(t);
   }, [refreshAll]);
 
   const isAdmin = role === "admin";

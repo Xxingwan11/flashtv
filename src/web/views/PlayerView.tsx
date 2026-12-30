@@ -53,7 +53,7 @@ export function PlayerView(p: Props) {
   const [alts, setAlts] = useState<Alt[]>([]);
   const [health, setHealth] = useState<Record<string, SourceHealth>>({});
   const [proxy, setProxy] = useState(p.source !== "emby");
-  const [tsRelay, setTsRelay] = useState(p.source !== "emby");
+  const [tsRelay, setTsRelay] = useState(false);
   const [danmakuOn, setDanmaku] = useState(!!p.danmuApiUrl);
   const [danmaku, setDanmakuLines] = useState<string[]>([]);
   const [error, setError] = useState("");

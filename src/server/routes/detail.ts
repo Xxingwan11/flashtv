@@ -13,6 +13,7 @@ export interface DetailDeps {
   embySourceId?: string;
   metrics?: MetricsTracker;
   signingSecret?: string;
+  prewarmM3u8?: (url: string) => void;
 }
 
 const M3U8_RE = /\.m3u8(\?|$)/i;
@@ -65,6 +66,8 @@ export function registerDetail(app: Hono, deps: DetailDeps): void {
     );
     if (!d) return c.json({ error: "not found" }, 404);
     deps.metrics?.recordPlay();
-    return c.json({ ...d, episodes: await attachProxyUrls(d.episodes, deps.signingSecret) });
+    const episodes = await attachProxyUrls(d.episodes, deps.signingSecret);
+    if (episodes[0]?.url && M3U8_RE.test(episodes[0].url)) deps.prewarmM3u8?.(episodes[0].url);
+    return c.json({ ...d, episodes });
   });
 }

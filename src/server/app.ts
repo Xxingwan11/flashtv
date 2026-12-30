@@ -99,6 +99,8 @@ export function createApp(opts: CreateAppOptions): Hono {
   const sessionSecret = opts.sessionSecret ?? opts.signingSecret ?? "flashtv-dev-secret";
   const signingSecret = opts.signingSecret ?? opts.sessionSecret ?? "flashtv-dev-secret";
   const m3u8Limiter = opts.limiter ?? new TokenBucketLimiter(120, 20);
+  const m3u8Cache = opts.cache ?? new LruTtlCache<string>(300, 10 * 60 * 1000);
+  const keyCache = new LruTtlCache<Uint8Array>(300, 60 * 60 * 1000);
 
   app.use("*", async (c, next) => {
     c.header("X-Content-Type-Options", "nosniff");
@@ -152,6 +154,24 @@ export function createApp(opts: CreateAppOptions): Hono {
   registerUsers(app, { storage: opts.storage, sessionSecret, limiter: opts.limiter, authPassword: opts.authPassword });
   registerSite(app, { storage: opts.storage, metrics: opts.metrics, circuit: opts.circuit, cache: opts.cache });
   registerSources(app, opts.storage, { fetcher: opts.fetcher });
+  const prewarmM3u8 = (url: string): void => {
+    if (!url || !isAllowedUntrustedUrl(url) || m3u8Cache.get(url) !== undefined) return;
+    void (async () => {
+      try {
+        const r = await safeFetchText(url, { maxBytes: MAX_M3U8_BYTES, fetcher: opts.fetcher, timeoutMs: 5000 });
+        const siteConfig = await opts.storage.getSiteConfig().catch(() => null);
+        const filtered = filterM3u8(r.text, r.finalUrl, {
+          adHosts: siteConfig?.m3u8AdRules ?? [],
+          rewriteKeyUri: (u) => `/api/m3u8/key?url=${encodeURIComponent(u)}`,
+          rewriteVariantUri: (u) => `/api/m3u8?url=${encodeURIComponent(u)}`,
+        });
+        m3u8Cache.set(url, filtered);
+      } catch {
+        /* best-effort prewarm */
+      }
+    })();
+  };
+
   const searchDetailShared = {
     storage: opts.storage,
     emby: opts.emby ?? null,
@@ -160,6 +180,7 @@ export function createApp(opts: CreateAppOptions): Hono {
     metrics: opts.metrics,
     fetcher: opts.fetcher,
     signingSecret,
+    prewarmM3u8,
   };
   registerSearch(app, searchDetailShared);
   registerDetail(app, searchDetailShared);
@@ -185,7 +206,7 @@ export function createApp(opts: CreateAppOptions): Hono {
     }
     const tsRelayCached = c.req.query("ts") === "1";
     const cacheKey = tsRelayCached ? `ts=1 ${url}` : url;
-    const cached = opts.cache?.get(cacheKey);
+    const cached = m3u8Cache.get(cacheKey);
     if (cached !== undefined) {
       return new Response(cached, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } });
     }
@@ -211,7 +232,7 @@ export function createApp(opts: CreateAppOptions): Hono {
         tsRelay ? `/api/m3u8?ts=1&url=${encodeURIComponent(u)}` : `/api/m3u8?url=${encodeURIComponent(u)}`,
       ...(tsRelay ? { rewriteSegmentUri: (u: string) => `/api/m3u8/seg?url=${encodeURIComponent(u)}` } : {}),
     });
-    opts.cache?.set(tsRelay ? `ts=1 ${url}` : url, filtered);
+    m3u8Cache.set(tsRelay ? `ts=1 ${url}` : url, filtered);
     return new Response(filtered, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } });
   });
 
@@ -231,12 +252,19 @@ export function createApp(opts: CreateAppOptions): Hono {
       const ok = sig ? await verifyM3u8Signature(signingSecret, url, exp, sig).catch(() => false) : false;
       if (!ok) return c.json({ error: "invalid signature" }, 403);
     }
+    const cachedKey = keyCache.get(url);
+    if (cachedKey) {
+      return new Response(new Uint8Array(cachedKey), {
+        headers: { "Content-Type": "application/octet-stream", "Cache-Control": "private, max-age=3600" },
+      });
+    }
     try {
       const { bytes } = await safeFetchBytes(url, {
         maxBytes: MAX_KEY_BYTES,
         fetcher: opts.fetcher,
         headers: { "User-Agent": "Mozilla/5.0" },
       });
+      keyCache.set(url, bytes);
       return new Response(new Uint8Array(bytes), {
         headers: {
           "Content-Type": "application/octet-stream",
