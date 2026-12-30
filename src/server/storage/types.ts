@@ -1,4 +1,12 @@
-import type { FavoriteItem, SourceConfig, SourceHealth, WatchProgress } from "../../shared/schema.js";
+import type {
+  FavoriteItem,
+  InviteCode,
+  SiteConfig,
+  SourceConfig,
+  SourceHealth,
+  User,
+  WatchProgress,
+} from "../../shared/schema.js";
 
 /** Runtime-agnostic persistence contract. Implemented by memory / sqlite / D1. */
 export interface StorageAdapter {
@@ -17,4 +25,19 @@ export interface StorageAdapter {
   getProgress(key: string): Promise<WatchProgress | null>;
   setProgress(progress: WatchProgress): Promise<void>;
   listProgress(): Promise<WatchProgress[]>;
+
+  listUsers(): Promise<User[]>;
+  getUserById(id: string): Promise<User | null>;
+  getUserByUsername(username: string): Promise<User | null>;
+  getUserBySubToken(token: string): Promise<User | null>;
+  upsertUser(user: User): Promise<void>;
+  deleteUser(id: string): Promise<void>;
+
+  listInvites(): Promise<InviteCode[]>;
+  getInvite(code: string): Promise<InviteCode | null>;
+  upsertInvite(invite: InviteCode): Promise<void>;
+  deleteInvite(code: string): Promise<void>;
+
+  getSiteConfig(): Promise<SiteConfig | null>;
+  setSiteConfig(config: SiteConfig): Promise<void>;
 }

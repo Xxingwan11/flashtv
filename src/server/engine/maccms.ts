@@ -1,11 +1,26 @@
-import type { Episode, VideoItem } from "../../shared/schema.js";
+import type { Episode, Role, VideoItem } from "../../shared/schema.js";
+import { VideoItemSchema } from "../../shared/schema.js";
 import { CircuitBreaker } from "./circuit.js";
 import type { FetchFn } from "./emby.js";
+import { MAX_JSON_BYTES, safeFetchText } from "./safe_fetch.js";
 
 export interface MaccmsSource {
   id: string;
   name: string;
   api: string;
+  type?: "maccms" | "custom_http";
+  visibility?: "public" | "vip" | "admin";
+}
+
+/** `admin` sees all; `vip` sees `public`+`vip`; `guest` sees `public` only. */
+export function canRoleAccessSource(role: Role, visibility: "public" | "vip" | "admin"): boolean {
+  if (role === "admin") return true;
+  if (role === "vip") return visibility === "public" || visibility === "vip";
+  return visibility === "public";
+}
+
+function visibleSources(sources: MaccmsSource[], role: Role): MaccmsSource[] {
+  return sources.filter((s) => canRoleAccessSource(role, s.visibility ?? "public"));
 }
 
 export interface MaccmsDetail {
@@ -100,6 +115,62 @@ async function fetchJson(fetcher: FetchFn, url: string, timeoutMs: number): Prom
   }
 }
 
+/** Validate raw items, forcing `source` to the owning source id. */
+function toCustomVideos(sourceId: string, raw: unknown): VideoItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: VideoItem[] = [];
+  for (const e of raw) {
+    if (!e || typeof e !== "object") continue;
+    const parsed = VideoItemSchema.safeParse({ ...(e as Record<string, unknown>), source: sourceId });
+    if (parsed.success) out.push(parsed.data);
+  }
+  return dedupVideos(out);
+}
+
+async function fetchCustomJson(fetcher: FetchFn, url: string, timeoutMs: number): Promise<unknown> {
+  const { text } = await safeFetchText(url, { maxBytes: MAX_JSON_BYTES, fetcher, timeoutMs });
+  return JSON.parse(text) as unknown;
+}
+
+function rawList(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  if (payload && typeof payload === "object") {
+    const o = payload as Record<string, unknown>;
+    for (const k of ["list", "results", "items", "data"]) {
+      if (Array.isArray(o[k])) return o[k] as unknown[];
+    }
+  }
+  return [];
+}
+
+function toCustomOrVod(sourceId: string, raw: unknown[]): VideoItem[] {
+  const custom = toCustomVideos(sourceId, raw);
+  if (custom.length) return custom;
+  const out: VideoItem[] = [];
+  for (const e of raw) {
+    if (!e || typeof e !== "object") continue;
+    const v = toVideo(sourceId, e as RawVod);
+    if (v) out.push(v);
+  }
+  return dedupVideos(out);
+}
+
+function toEpisodes(raw: Record<string, unknown>, video: VideoItem): Episode[] {
+  if (typeof raw["vod_play_url"] === "string") return parsePlayUrl(raw["vod_play_url"]);
+  if (Array.isArray(raw["episodes"])) {
+    const out: Episode[] = [];
+    for (const e of raw["episodes"] as unknown[]) {
+      if (!e || typeof e !== "object") continue;
+      const name = String((e as Record<string, unknown>)["name"] ?? "").trim();
+      const url = String((e as Record<string, unknown>)["url"] ?? "").trim();
+      if (name && url) out.push({ name, url });
+    }
+    if (out.length) return out;
+  }
+  const url = String(raw["playUrl"] ?? raw["url"] ?? "").trim();
+  return url ? [{ name: video.title || "Play", url }] : [];
+}
+
 export class MaccmsClient {
   private timeoutMs: number;
   private maxConcurrency: number;
@@ -113,11 +184,27 @@ export class MaccmsClient {
     this.fetcher = opts.fetcher ?? fetch;
   }
 
+  getCircuit(): CircuitBreaker {
+    return this.circuit;
+  }
+
   async searchOne(source: MaccmsSource, keyword: string): Promise<VideoItem[]> {
     const kw = keyword.trim();
     if (!kw) return [];
     const domain = domainOf(source.api);
     if (!this.circuit.canRequest(domain)) return [];
+    if (source.type === "custom_http") {
+      const sep = source.api.includes("?") ? "&" : "?";
+      const t0 = Date.now();
+      try {
+        const payload = await fetchCustomJson(this.fetcher, `${source.api}${sep}kw=${encodeURIComponent(kw)}`, this.timeoutMs);
+        this.circuit.onSuccess(domain, Date.now() - t0);
+        return toCustomOrVod(source.id, rawList(payload));
+      } catch {
+        this.circuit.onFailure(domain);
+        return [];
+      }
+    }
     const sep = source.api.includes("?") ? "&" : "?";
     const url = `${source.api}${sep}ac=detail&wd=${encodeURIComponent(kw)}`;
     const t0 = Date.now();
@@ -135,6 +222,32 @@ export class MaccmsClient {
   async detailOne(source: MaccmsSource, videoId: string): Promise<MaccmsDetail | null> {
     const domain = domainOf(source.api);
     if (!this.circuit.canRequest(domain)) return null;
+    if (source.type === "custom_http") {
+      const sep = source.api.includes("?") ? "&" : "?";
+      const t0 = Date.now();
+      try {
+        const payload = await fetchCustomJson(this.fetcher, `${source.api}${sep}id=${encodeURIComponent(videoId)}`, this.timeoutMs);
+        this.circuit.onSuccess(domain, Date.now() - t0);
+        const candidates = rawList(payload).length
+          ? rawList(payload)
+          : payload && typeof payload === "object" ? [payload] : [];
+        const found = candidates.find((e) => {
+          if (!e || typeof e !== "object") return false;
+          const o = e as Record<string, unknown>;
+          return String(o["id"] ?? o["vod_id"] ?? "") === videoId;
+        }) ?? candidates[0];
+        if (!found || typeof found !== "object") return null;
+        const raw = found as Record<string, unknown>;
+        const vod = toVideo(source.id, raw as RawVod);
+        const parsed = vod ? null : VideoItemSchema.safeParse({ ...raw, source: source.id });
+        const video = vod ?? (parsed?.success ? parsed.data : null);
+        if (!video) return null;
+        return { video, episodes: toEpisodes(raw, video) };
+      } catch {
+        this.circuit.onFailure(domain);
+        return null;
+      }
+    }
     const sep = source.api.includes("?") ? "&" : "?";
     const url = `${source.api}${sep}ac=detail&ids=${encodeURIComponent(videoId)}`;
     const t0 = Date.now();
@@ -174,16 +287,20 @@ export interface StreamSearchArgs {
   client: MaccmsClient;
   emby?: { search(kw: string): Promise<VideoItem[]> };
   embySourceId?: string;
+  role?: Role;
 }
 
 /** Yield Emby results first (when configured), then MacCMS hits as they resolve. */
 export async function* streamSearch(args: StreamSearchArgs): AsyncGenerator<StreamHit> {
-  if (args.emby) {
+  const role = args.role;
+  const embyAllowed = !role || role === "admin" || role === "vip";
+  const sources = role ? args.sources.filter((s) => canRoleAccessSource(role, s.visibility ?? "public")) : args.sources;
+  if (args.emby && embyAllowed) {
     const items = await args.emby.search(args.keyword).catch(() => []);
     yield { source: args.embySourceId ?? "emby", items };
   }
-  if (args.sources.length === 0) return;
-  let pending = args.sources.map((s) => ({ s, p: args.client.searchOne(s, args.keyword) }));
+  if (sources.length === 0) return;
+  let pending = sources.map((s) => ({ s, p: args.client.searchOne(s, args.keyword) }));
   while (pending.length > 0) {
     const winner = await Promise.race(
       pending.map((e) => e.p.then((items) => ({ id: e.s.id, items }))),

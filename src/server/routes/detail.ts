@@ -1,6 +1,8 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
+import type { Role } from "../../shared/schema.js";
 import type { EmbyClient } from "../engine/emby.js";
-import { MaccmsClient } from "../engine/maccms.js";
+import { MaccmsClient, canRoleAccessSource } from "../engine/maccms.js";
+import type { MetricsTracker } from "../engine/metrics.js";
 import type { StorageAdapter } from "../storage/types.js";
 
 export interface DetailDeps {
@@ -8,25 +10,44 @@ export interface DetailDeps {
   emby?: EmbyClient | null;
   maccms?: MaccmsClient;
   embySourceId?: string;
+  metrics?: MetricsTracker;
 }
+
+type Vars = { uid?: string; role?: string };
+const roleOf = (c: Context): Role => {
+  const r = (c as Context<{ Variables: Vars }>).get("role");
+  if (r === undefined || r === null || r === "") return "admin";
+  return r === "admin" || r === "vip" || r === "guest" ? r : "admin";
+};
 
 export function registerDetail(app: Hono, deps: DetailDeps): void {
   const client = () => deps.maccms ?? new MaccmsClient();
+  const embySourceId = deps.embySourceId ?? "emby";
 
   app.get("/api/detail", async (c) => {
     const source = (c.req.query("source") ?? "").trim();
     const id = (c.req.query("id") ?? "").trim();
     if (!source || !id) return c.json({ error: "missing source or id" }, 400);
+    const role = roleOf(c);
 
-    if (deps.emby && source === (deps.embySourceId ?? "emby")) {
+    if (deps.emby && source === embySourceId) {
+      if (role === "guest") return c.json({ error: "forbidden" }, 403);
       const d = await deps.emby.detail(id);
       if (!d) return c.json({ error: "not found" }, 404);
+      deps.metrics?.recordPlay();
       return c.json(d);
     }
     const cfg = (await deps.storage.listSources().catch(() => [])).find((s) => s.id === source);
     if (!cfg) return c.json({ error: "unknown source" }, 404);
-    const d = await client().detailOne({ id: cfg.id, name: cfg.name, api: cfg.api }, id);
+    if (!canRoleAccessSource(role, cfg.visibility ?? "public")) {
+      return c.json({ error: "forbidden" }, 403);
+    }
+    const d = await client().detailOne(
+      { id: cfg.id, name: cfg.name, api: cfg.api, type: cfg.type, visibility: cfg.visibility },
+      id,
+    );
     if (!d) return c.json({ error: "not found" }, 404);
+    deps.metrics?.recordPlay();
     return c.json(d);
   });
 }

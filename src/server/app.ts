@@ -1,63 +1,169 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { isAllowedUntrustedUrl } from "../shared/schema.js";
 import { LruTtlCache } from "./engine/cache.js";
+import { CircuitBreaker } from "./engine/circuit.js";
 import { EmbyClient, type FetchFn } from "./engine/emby.js";
 import { filterM3u8 } from "./engine/m3u8.js";
 import { MaccmsClient } from "./engine/maccms.js";
+import type { MetricsTracker } from "./engine/metrics.js";
+import { MAX_M3U8_BYTES, SafeFetchError, safeFetchText } from "./engine/safe_fetch.js";
+import { TokenBucketLimiter, verifyM3u8Signature, verifySessionToken } from "./engine/security.js";
 import { registerDetail } from "./routes/detail.js";
 import { registerLibrary } from "./routes/library.js";
 import { registerSearch } from "./routes/search.js";
+import { registerSite } from "./routes/site.js";
 import { registerSources } from "./routes/sources.js";
+import { registerUsers } from "./routes/users.js";
 import type { StorageAdapter } from "./storage/types.js";
 
 export interface CreateAppOptions {
   storage: StorageAdapter;
   emby?: EmbyClient | null;
   authPassword?: string;
+  requireAuth?: boolean;
+  requireSignedM3u8?: boolean;
+  signingSecret?: string;
+  sessionSecret?: string;
   cache?: LruTtlCache<string>;
   fetcher?: FetchFn;
   maccms?: MaccmsClient;
   embySourceId?: string;
+  metrics?: MetricsTracker;
+  limiter?: TokenBucketLimiter;
+  circuit?: CircuitBreaker;
 }
+
+type Vars = { uid?: string; role?: string };
+
+const PUBLIC_PATHS = new Set([
+  "/api/health",
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/logout",
+  "/api/site/config",
+  "/api/m3u8",
+]);
+
+const isPublicPath = (path: string): boolean =>
+  PUBLIC_PATHS.has(path) || path.startsWith("/api/provide/");
+
+const isExpired = (iso?: string): boolean => !!iso && Date.parse(iso) <= Date.now();
+
+const clientIp = (c: Context): string =>
+  c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+
+const sessionCookie = (c: Context): string => {
+  const raw = c.req.header("Cookie") ?? c.req.header("cookie") ?? "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === "flashtv_session") return part.slice(idx + 1).trim();
+  }
+  return "";
+};
 
 export function createApp(opts: CreateAppOptions): Hono {
   const app = new Hono();
+  const sessionSecret = opts.sessionSecret ?? opts.signingSecret ?? "flashtv-dev-secret";
+  const signingSecret = opts.signingSecret ?? opts.sessionSecret ?? "flashtv-dev-secret";
+  const m3u8Limiter = opts.limiter ?? new TokenBucketLimiter();
+
+  app.use("*", async (c, next) => {
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    c.header("X-Frame-Options", "DENY");
+    c.header(
+      "Content-Security-Policy",
+      "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src 'self' *; style-src 'self' 'unsafe-inline'; script-src 'self'",
+    );
+    await next();
+  });
 
   app.use("/api/*", async (c, next) => {
-    if (!opts.authPassword || c.req.path === "/api/health") return next();
+    const ctx = c as unknown as Context<{ Variables: Vars }>;
     const pwd = c.req.header("X-FlashTV-Password") ?? "";
     const auth = c.req.header("Authorization") ?? "";
-    const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
-    if (pwd === opts.authPassword || bearer === opts.authPassword) return next();
+    const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length).trim() : "";
+    if (opts.authPassword && (pwd === opts.authPassword || (!!bearer && bearer === opts.authPassword))) {
+      ctx.set("uid", "admin");
+      ctx.set("role", "admin");
+      return next();
+    }
+    const candidates = [bearer, sessionCookie(c)].filter((t) => t.length > 0);
+    for (const token of candidates) {
+      const payload = await verifySessionToken(sessionSecret, token).catch(() => null);
+      if (!payload) continue;
+      if (payload.role !== "admin" && payload.role !== "vip" && payload.role !== "guest") continue;
+      const user = await opts.storage.getUserById(payload.uid).catch(() => null);
+      if (!user || user.disabled || isExpired(user.expiresAt)) continue;
+      ctx.set("uid", user.id);
+      ctx.set("role", user.role);
+      return next();
+    }
+    // 3. Backward compatible open mode: no password configured and auth not required.
+    if (!opts.authPassword && !opts.requireAuth) {
+      ctx.set("uid", "admin");
+      ctx.set("role", "admin");
+      return next();
+    }
+    if (isPublicPath(c.req.path)) return next();
     return c.json({ error: "unauthorized" }, 401);
   });
 
   app.get("/api/health", (c) => c.json({ ok: true }));
 
-  const shared = { storage: opts.storage, emby: opts.emby ?? null, maccms: opts.maccms, embySourceId: opts.embySourceId };
-  registerSearch(app, shared);
-  registerDetail(app, shared);
+  registerUsers(app, { storage: opts.storage, sessionSecret, limiter: opts.limiter });
+  registerSite(app, { storage: opts.storage, metrics: opts.metrics, circuit: opts.circuit, cache: opts.cache });
+  registerSources(app, opts.storage, { fetcher: opts.fetcher });
+  const searchDetailShared = {
+    storage: opts.storage,
+    emby: opts.emby ?? null,
+    maccms: opts.maccms,
+    embySourceId: opts.embySourceId,
+    metrics: opts.metrics,
+  };
+  registerSearch(app, searchDetailShared);
+  registerDetail(app, searchDetailShared);
   registerLibrary(app, opts.storage);
-  registerSources(app, opts.storage);
 
-  // SSRF-guarded m3u8 proxy with ad filtering. No dedicated route file exists.
+  // SSRF-guarded m3u8 proxy with ad filtering.
   app.get("/api/m3u8", async (c) => {
+    const ctx = c as unknown as Context<{ Variables: Vars }>;
+    const uid = ctx.get("uid");
+    if (!m3u8Limiter.allow(uid ? `u:${uid}` : `ip:${clientIp(c)}`)) {
+      return c.json({ error: "too many requests" }, 429);
+    }
     const url = (c.req.query("url") ?? "").trim();
     if (!url) return c.json({ error: "missing url" }, 400);
     if (!isAllowedUntrustedUrl(url)) return c.json({ error: "blocked url" }, 403);
+    if (opts.requireSignedM3u8) {
+      const exp = Number(c.req.query("exp") ?? "");
+      const sig = c.req.query("sig") ?? "";
+      const ok = sig
+        ? await verifyM3u8Signature(signingSecret, url, exp, sig).catch(() => false)
+        : false;
+      if (!ok) return c.json({ error: "invalid signature" }, 403);
+    }
     const cached = opts.cache?.get(url);
     if (cached !== undefined) {
       return new Response(cached, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } });
     }
-    const fetcher: FetchFn = opts.fetcher ?? fetch;
-    let res: Response;
+    let text: string;
+    let finalUrl = url;
     try {
-      res = await fetcher(url);
-    } catch {
+      const r = await safeFetchText(url, { maxBytes: MAX_M3U8_BYTES, fetcher: opts.fetcher });
+      text = r.text;
+      finalUrl = r.finalUrl;
+    } catch (err) {
+      if (err instanceof SafeFetchError) {
+        const status = err.status === 403 || err.status === 413 ? err.status : 502;
+        return c.json({ error: err.message }, status as 403 | 413 | 502);
+      }
       return c.json({ error: "fetch failed" }, 502);
     }
-    if (!res.ok) return c.json({ error: `upstream ${res.status}` }, 502);
-    const filtered = filterM3u8(await res.text(), url);
+    const siteConfig = await opts.storage.getSiteConfig().catch(() => null);
+    const filtered = filterM3u8(text, finalUrl, { adHosts: siteConfig?.m3u8AdRules ?? [] });
     opts.cache?.set(url, filtered);
     return new Response(filtered, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } });
   });

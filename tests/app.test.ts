@@ -53,7 +53,7 @@ describe("app", () => {
 
   it("search requires kw and returns hits", async () => {
     const { storage, app } = testApp();
-    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true });
+    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true, type: "maccms", visibility: "public" });
     expect((await app.request("/api/search")).status).toBe(400);
     const res = await app.request("/api/search?kw=movie");
     expect(res.status).toBe(200);
@@ -63,7 +63,7 @@ describe("app", () => {
 
   it("search stream emits SSE ending with done", async () => {
     const { storage, app } = testApp();
-    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true });
+    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true, type: "maccms", visibility: "public" });
     const res = await app.request("/api/search/stream?kw=movie");
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toContain("text/event-stream");
@@ -74,7 +74,7 @@ describe("app", () => {
 
   it("detail validates params and resolves episodes", async () => {
     const { storage, app } = testApp();
-    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true });
+    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true, type: "maccms", visibility: "public" });
     expect((await app.request("/api/detail")).status).toBe(400);
     expect((await app.request("/api/detail?source=nope&id=v1")).status).toBe(404);
     const res = await app.request("/api/detail?source=s1&id=v1");

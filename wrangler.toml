@@ -11,3 +11,9 @@ EMBY_USER_ID = ""
 binding = "DB"
 database_name = "flashtv"
 database_id = "00000000-0000-0000-0000-000000000000" # replace with `wrangler d1 create flashtv`
+
+migrations_dir = "migrations"
+
+[assets]
+directory = "./dist/public"
+not_found_handling = "single-page-application"

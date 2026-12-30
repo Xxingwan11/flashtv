@@ -2,25 +2,36 @@ services:
   flashtv:
     build: .
     ports:
-      - "8080:8080"
+      - "8090:8090"
     environment:
-      PORT: "8080"
-      SQLITE_PATH: "/data/flashtv.db"
+      PORT: "8090"
+      SQLITE_PATH: "/app/data/flashtv.db"
       PASSWORD: "${PASSWORD:-}"
       EMBY_URL: "${EMBY_URL:-}"
       EMBY_API_KEY: "${EMBY_API_KEY:-}"
       EMBY_USER_ID: "${EMBY_USER_ID:-}"
     volumes:
-      - flashtv-data:/data
+      - flashtv-data:/app/data
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "1.0"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
-  # Optional弹幕服务 (https://github.com/.../danmu_api)
+  # Optional danmu service (https://github.com/huangxd-/danmu_api)
   danmu-api:
-    image: jeffqi/danmu-api:latest
+    image: ghcr.io/huangxd-/danmu_api:latest
     ports:
       - "8081:8080"
     restart: unless-stopped
-    profiles: ["danmu"]
+    profiles: ["full"]
 
   # Optional OpenList (https://github.com/OpenListTeam/OpenList)
   openlist:
@@ -30,7 +41,7 @@ services:
     volumes:
       - openlist-data:/opt/openlist/data
     restart: unless-stopped
-    profiles: ["openlist"]
+    profiles: ["full"]
 
 volumes:
   flashtv-data:

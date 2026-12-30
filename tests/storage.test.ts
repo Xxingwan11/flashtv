@@ -8,8 +8,8 @@ describe("SqliteStorage", () => {
   it("CRUDs sources in :memory:", async () => {
     const s = new SqliteStorage(":memory:");
     expect(await s.listSources()).toEqual([]);
-    await s.upsertSource({ id: "a", name: "A", api: "https://a.test/api", enabled: true });
-    await s.upsertSource({ id: "a", name: "A2", api: "https://a.test/api", enabled: true });
+    await s.upsertSource({ id: "a", name: "A", api: "https://a.test/api", enabled: true, type: "maccms", visibility: "public" });
+    await s.upsertSource({ id: "a", name: "A2", api: "https://a.test/api", enabled: true, type: "maccms", visibility: "public" });
     expect(await s.listSources()).toHaveLength(1);
     await s.deleteSource("a");
     expect(await s.listSources()).toEqual([]);
@@ -38,7 +38,7 @@ describe("SqliteStorage", () => {
     const dir = mkdtempSync(join(tmpdir(), "flashtv-"));
     const path = join(dir, "data.db");
     const s1 = new SqliteStorage(path);
-    await s1.upsertSource({ id: "p", name: "P", api: "https://p.test/api", enabled: true });
+    await s1.upsertSource({ id: "p", name: "P", api: "https://p.test/api", enabled: true, type: "maccms", visibility: "public" });
     await s1.addFavorite({ id: "f9", source: "p", videoId: "v9", title: "Persist", cover: "", addedAt: "t" });
     s1.close();
 
