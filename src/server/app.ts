@@ -75,7 +75,7 @@ export function createApp(opts: CreateAppOptions): Hono {
     c.header("X-Frame-Options", "DENY");
     c.header(
       "Content-Security-Policy",
-      "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src 'self' *; style-src 'self' 'unsafe-inline'; script-src 'self'",
+      "default-src 'self'; img-src * data: blob:; media-src * blob:; connect-src 'self' *; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:",
     );
     await next();
   });
