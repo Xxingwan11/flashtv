@@ -1,95 +1,80 @@
 # FlashTV
 
-Ultra-lightweight self-hosted video aggregator. Hono + TypeScript + SQLite/D1 core (~45MB RAM), no Next.js, no Redis.
+> 超轻量自托管媒体聚合与播放器，按需连接个人媒体库，打开即播。
+> Ultra-lightweight self-hosted media aggregator & player — one container, zero external database.
 
-超轻量自托管视频聚合器：Hono + TypeScript + SQLite/D1 核心，无 Next.js、无 Redis。
+![桌面端截图](docs/screenshots/desktop-1440.png)
 
-## 1-Minute Quickstart / 一分钟上手
+![移动端截图](docs/screenshots/mobile-390.png)
 
-**Docker 1-liner:**
+## 特性亮点
+
+- **影院级暗色界面**：Apple TV+ 风格的暗色 SPA，桌面与移动端自适应，支持键盘与触控操作。
+- **三步上手向导**：3-step 首次启动引导，三步完成管理员与媒体库配置，无需手改配置文件。
+- **按需连接**：按需连接个人 Emby / OpenList 媒体库，零后台扫描，媒体流直连。
+- **外置播放器**：一键调起 IINA / Infuse / nPlayer / VLC，播放进度自动同步。
+- **TVBox / VOD 订阅**：生成带令牌的只读订阅源，供 TVBox 等客户端直接接入。
+- **安全加固**：SSRF 防护、HMAC 签名、scrypt 密码哈希，令牌可撤销，权限按角色隔离。
+
+## 性能与部署指标
+
+| 指标 | 数值 |
+| --- | --- |
+| 运行时内存 | ~65 MB RSS（Node 26 + 内置 SQLite WAL） |
+| 初始 JS 包体积 | ~84 KB（gzip 后） |
+| 外部依赖 | 零外部数据库，数据落在本地 SQLite / Cloudflare D1 |
+| 搜索体验 | SSE 流式搜索 + 熔断健康管理（circuit-breaker），异常源自动跳过 |
+| 多用户隔离 | `admin` / `vip` / `guest` 三级角色隔离 |
+| 部署方式 | Docker / Compose / Cloudflare Workers + D1，一键部署 |
+
+## 一分钟快速开始
+
+### 1. Docker（单容器）
 
 ```bash
-docker run -d --name flashtv -p 8090:8090 -v flashtv-data:/app/data -e PASSWORD=secret ghcr.io/<owner>/flashtv:latest
-# open http://localhost:8090/api/health
+docker run -d --name flashtv --restart unless-stopped -p 8090:8090 \
+  -v flashtv-data:/app/data \
+  -e PASSWORD='<your-password>' \
+  ghcr.io/<owner>/flashtv:latest
 ```
 
-**Compose (full stack with danmu + OpenList):**
+- 容器以非 root（non-root）用户运行，数据持久化在 `flashtv-data` 卷中。
+- 启动后打开 `http://localhost:8090`，健康检查见 `/api/health`。
+
+### 2. Docker Compose
 
 ```bash
-PASSWORD=secret docker compose --profile full up -d --build
+# 单容器（推荐）
+docker compose up -d
+
+# 全功能：可选叠加 danmu-api 与 openlist
+docker compose --profile full up -d
 ```
 
-This starts `flashtv` (limited to 256m RAM / 1.0 CPU, with healthcheck) plus the `full`-profile extras:
+- 默认仅启动 `flashtv` 单容器；`--profile full` 额外拉起可选的 `danmu-api` 与 `openlist` 服务，按需选用。
 
-- `danmu-api` (`ghcr.io/huangxd-/danmu_api:latest`) on `:8081` — point the frontend player at it.
-- `openlist` (`openlistteam/openlist:latest`) on `:5244` — mount as a source or add its API via `POST /api/sources`.
-
-**Cloudflare Workers + D1 (1-click deploy):**
-
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/<owner>/flashtv)
+### 3. Cloudflare Workers + D1
 
 ```bash
-wrangler d1 create flashtv   # put the id into wrangler.toml
-wrangler d1 migrations apply flashtv --file migrations/0001_init.sql
+wrangler d1 create flashtv   # 将返回的 database_id 填入 wrangler.toml
+wrangler d1 migrations apply flashtv
 wrangler deploy
 ```
 
-Tables auto-init on boot too; the migration file is the source of truth (`migrations_dir = "migrations"`).
-Static SPA assets in `./dist/public` are served via `[assets]` with SPA fallback.
+- 迁移完成后一键发布，页面与服务同域部署，无需额外服务器。
 
-Env: `PORT` (default `8090`) `SQLITE_PATH` (default `/app/data/flashtv.db` in Docker, `./data.db` locally) `PASSWORD` (optional UI guard) `EMBY_URL` `EMBY_API_KEY` `EMBY_USER_ID`.
+## 环境变量（可选）
 
-Local dev:
+| 变量 | 说明 |
+| --- | --- |
+| `PASSWORD` | 界面访问口令；留空则在首次启动向导中设置管理员 |
+| `PORT` | 监听端口（默认 `8090`） |
+| `EMBY_URL` / `EMBY_API_KEY` | 个人 Emby 媒体库连接（按需填写） |
 
-```bash
-pnpm install
-pnpm dev            # PORT=8080 SQLITE_PATH=./data.db
-pnpm check          # typecheck + tests
-pnpm build
-```
+## 免责声明
 
-## Architecture / 架构
+FlashTV 是一个空壳媒体聚合与播放器工具，本身不内置任何视频源或版权内容（no built-in video sources or copyrighted content）。用户自行配置的媒体源与个人媒体库均由用户自行负责，使用者应确保其使用方式符合所在地的法律法规。
 
-```
-src/shared/schema.ts      Zod contracts (sources, videos, progress, favorites, Emby)
-src/server/storage/       StorageAdapter → memory / node:sqlite / Cloudflare D1
-src/server/engine/        cache (TTL LRU) · circuit (per-domain breaker) ·
-                          m3u8 (ad filter) · emby (on-demand client) ·
-                          maccms (concurrent search + fast-first stream)
-src/server/routes/        search (JSON + SSE) · detail · m3u8 proxy ·
-                          library (favorites/progress) · sources (+sync, health)
-src/server/app.ts         runtime-agnostic createApp() (dependency-injected)
-src/server/index.ts       Node entry (node:sqlite) · worker.ts = Workers entry (D1)
-```
+## License
 
-Anti-ban / 防封：Emby never crawls the library — only explicit user search/detail queries. MacCMS has per-source timeout + circuit breaker. m3u8 proxy enforces SSRF protection.
-
-### FlashTV vs Next.js + KVRocks
-
-| | FlashTV (this repo) | Typical Next.js + KVRocks stack |
-|---|---|---|
-| Runtime | Hono on Node 26 / Cloudflare Workers | Next.js server + KVRocks sidecar |
-| Storage | SQLite file / D1 (zero ops) | KVRocks / Redis-compatible server |
-| Memory | ~45MB, capped at 256m in Compose | 300MB+ (Node server + KV sidecar) |
-| Cold start | Instant single binary (`node dist/...`) | `next start` + KV connection warmup |
-| Deploy | 1-liner Docker / 1-click Workers | Multi-service Compose / cluster KV |
-| Auth | Invite codes + roles + subTokens | Usually hand-rolled per app |
-| Media proxy | Built-in SSRF-guarded m3u8 + ad filter | Usually a separate service |
-
-## Screenshots / 截图
-
-> Placeholders — replace with real captures.
-
-![Home](./docs/screenshots/home.png)
-
-![Search](./docs/screenshots/search.png)
-
-![Player](./docs/screenshots/player.png)
-
-## Integrations / 集成
-
-- **Emby**: set `EMBY_URL` + `EMBY_API_KEY`; search hits `/Items?SearchTerm=...&Recursive=true&IncludeItemTypes=Movie,Series` on demand only, playback via direct stream URLs (no proxy). Search stream yields Emby results first.
-- **OpenList**: mount as a source or use the `full` compose profile; add its API endpoint via `POST /api/sources`.
-- **danmu_api**: use the `full` compose profile (`danmu-api:8081`); point the frontend player at it.
-
-API: `GET /api/search?kw=` · `GET /api/search/stream?kw=` (SSE) · `GET /api/detail?source=&id=` · `GET /api/m3u8?url=` (SSRF-guarded ad filter) · `/api/favorites` · `/api/progress` · `/api/sources` (+`/sync`, `/health`).
+MIT
