@@ -148,9 +148,11 @@ export function PlayerView(p: Props) {
         import("hls.js"),
       ]);
       if (dead) return;
+      const isHls = /\.m3u8(\?|$)/i.test(rawUrl) || playUrl.startsWith("/api/m3u8");
       const player = new Artplayer({
         container: mount,
         url: playUrl,
+        type: isHls ? "m3u8" : "",
         autoplay: true,
         pip: true,
         setting: true,
@@ -159,7 +161,12 @@ export function PlayerView(p: Props) {
         customType: {
           m3u8: (video: HTMLVideoElement, url: string) => {
             if (Hls.isSupported()) {
-              const hls = new Hls({ enableWorker: true });
+              const hls = new Hls({
+                enableWorker: true,
+                xhrSetup: (xhr, reqUrl) => {
+                  xhr.withCredentials = reqUrl.startsWith("/") || reqUrl.startsWith(window.location.origin);
+                },
+              });
               hlsRef = hls as unknown as { destroy: () => void };
               hls.on(Hls.Events.ERROR, (_ev: unknown, data: { fatal?: boolean; type?: string }) => {
                 if (!data?.fatal) return;
@@ -268,7 +275,7 @@ export function PlayerView(p: Props) {
         {detail?.desc && <p className="mt-4 text-[13px] leading-relaxed text-[#94A3B8]">{detail.desc}</p>}
 
         <div className="mt-4 pb-2">
-          <ExternalPlayerBar url={playUrl} title={ep ? `${p.title} ${ep.name}` : p.title} />
+          <ExternalPlayerBar url={rawUrl || playUrl} title={ep ? `${p.title} ${ep.name}` : p.title} />
         </div>
       </div>
     </div>
