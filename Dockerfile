@@ -1,7 +1,7 @@
 # ---- build ----
 FROM node:26-alpine AS build
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@12 --activate
+RUN npm install -g pnpm@12
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./
 RUN pnpm install --frozen-lockfile || pnpm install
 COPY . .
@@ -13,7 +13,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8090
 ENV SQLITE_PATH=/app/data/flashtv.db
-RUN corepack enable && corepack prepare pnpm@12 --activate \
+RUN npm install -g pnpm@12 \
   && mkdir -p /app/data && chown node:node /app/data
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./
 RUN pnpm install --prod --frozen-lockfile || pnpm install --prod
