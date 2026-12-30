@@ -90,6 +90,62 @@ export async function safeFetchBytes(
   }
 }
 
+export interface SafeFetchStreamResult {
+  stream: ReadableStream<Uint8Array>;
+  contentType: string;
+  finalUrl: string;
+}
+
+/** Zero-buffer streaming fetch with the same SSRF allowlist + manual 3xx hop-by-hop check + Content-Length cap. */
+export async function safeFetchStream(url: string, opts: SafeFetchOpts): Promise<SafeFetchStreamResult> {
+  const maxRedirects = opts.maxRedirects ?? 3;
+  const timeoutMs = opts.timeoutMs ?? 10_000;
+  const doFetch: FetchFn = opts.fetcher ?? fetch;
+  let currentUrl = url;
+  for (let hops = 0; ; hops++) {
+    if (!isAllowedUntrustedUrl(currentUrl)) throw new SafeFetchError("blocked url", 403);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res: Response;
+    try {
+      res = await doFetch(currentUrl, { redirect: "manual", signal: ctrl.signal, headers: opts.headers });
+    } finally {
+      clearTimeout(timer);
+    }
+    const loc = res.headers.get("location");
+    if (REDIRECTS.has(res.status) && loc) {
+      if (hops >= maxRedirects) throw new SafeFetchError("too many redirects", 508);
+      try {
+        await res.body?.cancel();
+      } catch {
+        /* ignore */
+      }
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    const len = res.headers.get("content-length");
+    if (len !== null && Number(len) > opts.maxBytes) throw new SafeFetchError("response too large", 413);
+    const contentType = res.headers.get("content-type") ?? "video/mp2t";
+    const body = res.body;
+    if (!body) return { stream: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }), contentType, finalUrl: currentUrl };
+    let total = 0;
+    const maxBytes = opts.maxBytes;
+    const counted = body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            controller.error(new SafeFetchError("response too large", 413));
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    return { stream: counted as ReadableStream<Uint8Array>, contentType, finalUrl: currentUrl };
+  }
+}
+
 export async function safeFetchText(
   url: string,
   opts: SafeFetchOpts,

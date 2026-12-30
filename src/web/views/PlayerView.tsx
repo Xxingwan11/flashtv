@@ -19,6 +19,32 @@ interface Props {
 
 type Alt = AltSource;
 
+const VOL_KEY = "flashtv:vol";
+const RATE_KEY = "flashtv:rate";
+const skipKey = (source: string, videoId: string): string => `flashtv:skip:${source}:${videoId}`;
+
+const readVolume = (): number => {
+  try {
+    const v = Number(localStorage.getItem(VOL_KEY));
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.8;
+  } catch {
+    return 0.8;
+  }
+};
+
+const readSkip = (source: string, videoId: string): { intro: number; outro: number } => {
+  try {
+    const raw = localStorage.getItem(skipKey(source, videoId));
+    if (!raw) return { intro: 0, outro: 0 };
+    const d = JSON.parse(raw) as { intro?: unknown; outro?: unknown };
+    const intro = typeof d.intro === "number" && Number.isFinite(d.intro) && d.intro >= 0 ? Math.floor(d.intro) : 0;
+    const outro = typeof d.outro === "number" && Number.isFinite(d.outro) && d.outro >= 0 ? Math.floor(d.outro) : 0;
+    return { intro, outro };
+  } catch {
+    return { intro: 0, outro: 0 };
+  }
+};
+
 export function PlayerView(p: Props) {
   const [detail, setDetail] = useState<DetailResult | null>(null);
   const [epIndex, setEpIndex] = useState(0);
@@ -30,10 +56,20 @@ export function PlayerView(p: Props) {
   const [danmaku, setDanmakuLines] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [directFallback, setDirectFallback] = useState(false);
-  const [fallbackNotice, setFallbackNotice] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [skip, setSkip] = useState(() => readSkip(p.source, p.videoId));
   const boxRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<{ destroy: () => void } | null>(null);
   const saveRef = useRef<() => void>(() => undefined);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(null), 4000);
+  }, []);
+  const showNoticeRef = useRef(showNotice);
+  showNoticeRef.current = showNotice;
 
   useEffect(() => {
     let dead = false;
@@ -42,8 +78,12 @@ export function PlayerView(p: Props) {
     api
       .detail(p.source, p.videoId)
       .then((d) => {
-        if (!dead) {
-          setDetail(d);
+        if (dead) return;
+        setDetail(d);
+        const pending = altResumeRef.current;
+        if (pending && d.episodes.length > 0) {
+          setEpIndex(Math.min(pending.epIndex, d.episodes.length - 1));
+        } else {
           setEpIndex(0);
         }
       })
@@ -54,6 +94,27 @@ export function PlayerView(p: Props) {
       dead = true;
     };
   }, [p.source, p.videoId]);
+
+  // Skip intro/outro settings per video.
+  useEffect(() => {
+    setSkip(readSkip(p.source, p.videoId));
+  }, [p.source, p.videoId]);
+
+  const onSkipChange = useCallback(
+    (intro: number, outro: number) => {
+      const next = {
+        intro: Math.max(0, Math.floor(intro)),
+        outro: Math.max(0, Math.floor(outro)),
+      };
+      setSkip(next);
+      try {
+        localStorage.setItem(skipKey(p.source, p.videoId), JSON.stringify(next));
+      } catch {
+        /* ignore storage errors */
+      }
+    },
+    [p.source, p.videoId],
+  );
 
   useEffect(() => {
     const ctrl = streamSearch(p.title, {
@@ -96,7 +157,6 @@ export function PlayerView(p: Props) {
 
   useEffect(() => {
     setDirectFallback(false);
-    setFallbackNotice(false);
     setError("");
   }, [rawUrl, proxy, tsRelay, epIndex]);
 
@@ -127,14 +187,26 @@ export function PlayerView(p: Props) {
 
   const usingProxyRef = useRef(usingProxy);
   usingProxyRef.current = usingProxy;
+  const tsRelayRef = useRef(tsRelay);
+  tsRelayRef.current = tsRelay;
   const directFallbackRef = useRef(directFallback);
   directFallbackRef.current = directFallback;
   const epIndexRef = useRef(epIndex);
   epIndexRef.current = epIndex;
   const epCountRef = useRef(episodes.length);
   epCountRef.current = episodes.length;
+  const altsRef = useRef(alts);
+  altsRef.current = alts;
+  const healthRef = useRef(health);
+  healthRef.current = health;
+  const skipRef = useRef(skip);
+  skipRef.current = skip;
+  const pRef = useRef(p);
+  pRef.current = p;
+  const lastTimeRef = useRef(0);
+  const triedAltsRef = useRef<Set<string>>(new Set());
+  const altResumeRef = useRef<{ epIndex: number; time: number } | null>(null);
 
-  const RATE_KEY = "flashtv:rate";
   const resumeRef = useRef<{ position: number } | null>(null);
   const didResumeRef = useRef(false);
 
@@ -142,6 +214,7 @@ export function PlayerView(p: Props) {
   useEffect(() => {
     didResumeRef.current = false;
     resumeRef.current = null;
+    lastTimeRef.current = 0;
     if (!rawUrl) return;
     const key = `${p.source}:${p.videoId}:${epIndex}`;
     let dead = false;
@@ -165,6 +238,39 @@ export function PlayerView(p: Props) {
     return () => window.removeEventListener("beforeunload", h);
   }, []);
 
+  // Keyboard shortcuts (ignored inside form fields).
+  useEffect(() => {
+    const h = (e: KeyboardEvent): void => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      const mount = boxRef.current;
+      const video = mount?.querySelector("video");
+      if (!video) return;
+      if (e.key === " " || e.code === "Space") {
+        e.preventDefault();
+        if (video.paused) void video.play().catch(() => undefined);
+        else video.pause();
+      } else if (e.key === "ArrowLeft") {
+        video.currentTime = Math.max(0, video.currentTime - 10);
+      } else if (e.key === "ArrowRight") {
+        video.currentTime = Math.min(video.duration || video.currentTime + 10, video.currentTime + 10);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        video.volume = Math.min(1, video.volume + 0.1);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        video.volume = Math.max(0, video.volume - 0.1);
+      } else if (e.key === "f" || e.key === "F") {
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+        else void mount?.requestFullscreen().catch(() => undefined);
+      } else if (e.key === "n" || e.key === "N") {
+        if (epIndexRef.current + 1 < epCountRef.current) setEpIndex(epIndexRef.current + 1);
+      }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
   useEffect(() => {
     let dead = false;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -173,11 +279,49 @@ export function PlayerView(p: Props) {
     playerRef.current = null;
     if (!playUrl || !boxRef.current) return () => undefined;
     const mount = boxRef.current;
-    const fallBackOnce = (): void => {
-      if (directFallbackRef.current) return;
-      directFallbackRef.current = true;
-      setDirectFallback(true);
-      setFallbackNotice(true);
+    const captureTime = (): number => {
+      const v = mount.querySelector("video");
+      const t = v && Number.isFinite(v.currentTime) ? v.currentTime : lastTimeRef.current;
+      return Number.isFinite(t) ? t : 0;
+    };
+    const seedResume = (t: number): void => {
+      if (Number.isFinite(t) && t > 1) resumeRef.current = { position: t };
+      didResumeRef.current = false;
+    };
+    const latencyNum = (sid: string): number => {
+      const h = healthRef.current[sid];
+      return h && Number.isFinite(h.latencyMs) ? h.latencyMs : Number.MAX_SAFE_INTEGER;
+    };
+    const advanceStage = (): void => {
+      const t = captureTime();
+      const props = pRef.current;
+      if (usingProxyRef.current && tsRelayRef.current) {
+        // Stage 1 (tsRelay) -> Stage 2 (proxy without ts=1).
+        seedResume(t);
+        setTsRelay(false);
+        showNoticeRef.current("已自动切换代理播放");
+      } else if (usingProxyRef.current && !directFallbackRef.current) {
+        // Stage 2 (proxy) -> Stage 3 (direct rawUrl).
+        directFallbackRef.current = true;
+        seedResume(t);
+        setDirectFallback(true);
+        showNoticeRef.current("已自动切换直连播放");
+      } else {
+        // Stage 3 (direct) -> Stage 4: fastest untried alt source.
+        triedAltsRef.current.add(`${props.source}:${props.videoId}`);
+        const sorted = [...altsRef.current]
+          .filter((a) => !triedAltsRef.current.has(`${a.source}:${a.id}`))
+          .sort((a, b) => latencyNum(a.source) - latencyNum(b.source));
+        const pick = sorted[0];
+        if (!pick) {
+          setError("播放失败：代理与直连均无法播放，请尝试切换其他源，或使用 IINA / Infuse / VLC 打开播放");
+          return;
+        }
+        triedAltsRef.current.add(`${pick.source}:${pick.id}`);
+        altResumeRef.current = { epIndex: epIndexRef.current, time: t };
+        showNoticeRef.current("当前线路异常，已自动切换备用源");
+        props.onSwitch(pick.source, pick.id, props.title, pick.cover);
+      }
     };
     const failDirect = (): void => {
       setError("播放失败：代理与直连均无法播放，请尝试切换其他源，或使用 IINA / Infuse / VLC 打开播放");
@@ -201,29 +345,54 @@ export function PlayerView(p: Props) {
         container: mount,
         url: playUrl,
         type: isHls ? "m3u8" : "",
+        poster: p.cover || undefined,
+        lang: "zh-cn",
+        volume: readVolume(),
         autoplay: true,
-        pip: true,
-        setting: true,
+        playbackRate: true,
         fullscreen: true,
+        fullscreenWeb: true,
+        pip: true,
+        airplay: true,
+        playsInline: true,
+        fastForward: true,
+        autoOrientation: true,
+        lock: true,
+        mutex: true,
+        setting: true,
         theme: "#F59E0B",
+        moreVideoAttr: { crossOrigin: "anonymous" },
         customType: {
           m3u8: (video: HTMLVideoElement, url: string) => {
             if (Hls.isSupported()) {
               const hls = new Hls({
+                debug: false,
                 enableWorker: true,
-                maxBufferLength: 60,
-                maxMaxBufferLength: 120,
+                maxBufferLength: 45,
+                backBufferLength: 30,
+                maxBufferSize: 60 * 1000 * 1000,
                 startFragPrefetch: true,
                 fragLoadingMaxRetry: 4,
-                xhrSetup: (xhr, reqUrl) => {
-                  xhr.withCredentials = reqUrl.startsWith("/") || reqUrl.startsWith(window.location.origin);
+                xhrSetup: (xhr: XMLHttpRequest, reqUrl: string) => {
+                  xhr.withCredentials =
+                    reqUrl.startsWith("/") || reqUrl.startsWith(window.location.origin);
                 },
               });
+              let mediaRecoveryCount = 0;
               hlsRef = hls as unknown as { destroy: () => void };
-              hls.on(Hls.Events.ERROR, (_ev: unknown, data: { fatal?: boolean; type?: string }) => {
+              hls.on(Hls.Events.ERROR, (_ev: unknown, data: { fatal?: boolean; type?: unknown }) => {
                 if (!data?.fatal) return;
-                if (usingProxyRef.current) fallBackOnce();
-                else failDirect();
+                if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryCount < 2) {
+                  mediaRecoveryCount += 1;
+                  try {
+                    hls.recoverMediaError();
+                  } catch {
+                    /* fall through to failover */
+                    advanceStage();
+                  }
+                  return;
+                }
+                advanceStage();
               });
               hls.loadSource(url);
               hls.attachMedia(video);
@@ -239,19 +408,30 @@ export function PlayerView(p: Props) {
       } catch {
         /* ignore rate restore errors */
       }
+      const seekTo = (t: number): void => {
+        try {
+          if (video) video.currentTime = t;
+        } catch {
+          /* ignore seek errors */
+        }
+      };
       const tryResume = (): void => {
         if (didResumeRef.current || !video) return;
-        const saved = resumeRef.current;
         const dur = video.duration;
-        if (!saved || !Number.isFinite(dur) || dur <= 0) return;
+        if (!Number.isFinite(dur) || dur <= 0) return;
         didResumeRef.current = true;
-        if (saved.position > 5 && saved.position < dur - 5) {
-          try {
-            video.currentTime = saved.position;
-          } catch {
-            /* ignore seek errors */
+        const alt = altResumeRef.current;
+        if (alt) altResumeRef.current = null;
+        const saved = alt ? { position: alt.time } : resumeRef.current;
+        const sk = skipRef.current;
+        if (saved && Number.isFinite(saved.position) && saved.position > 5 && saved.position < dur - 5) {
+          // Saved resume beyond the intro wins; otherwise fall through to the intro.
+          if (saved.position > sk.intro) {
+            seekTo(saved.position);
+            return;
           }
         }
+        if (sk.intro > 0 && sk.intro < dur - 5) seekTo(sk.intro);
       };
       const onRate = (): void => {
         try {
@@ -260,20 +440,43 @@ export function PlayerView(p: Props) {
           /* ignore storage errors */
         }
       };
+      const onVolume = (): void => {
+        try {
+          if (video) localStorage.setItem(VOL_KEY, String(video.volume));
+        } catch {
+          /* ignore storage errors */
+        }
+      };
+      const onTime = (): void => {
+        if (!video) return;
+        lastTimeRef.current = video.currentTime;
+        const sk = skipRef.current;
+        const dur = video.duration;
+        if (
+          sk.outro > 0 &&
+          Number.isFinite(dur) &&
+          dur > sk.outro + 30 &&
+          video.currentTime >= dur - sk.outro &&
+          epIndexRef.current + 1 < epCountRef.current
+        ) {
+          setEpIndex(epIndexRef.current + 1);
+        }
+      };
       const onSeeked = (): void => saveRef.current();
       const onEnded = (): void => {
         if (epIndexRef.current + 1 < epCountRef.current) setEpIndex(epIndexRef.current + 1);
       };
       video?.addEventListener("loadedmetadata", tryResume);
       video?.addEventListener("canplay", tryResume);
+      video?.addEventListener("timeupdate", onTime);
       video?.addEventListener("ratechange", onRate);
+      video?.addEventListener("volumechange", onVolume);
       video?.addEventListener("seeked", onSeeked);
       video?.addEventListener("ended", onEnded);
       player.on("pause", () => saveRef.current());
       player.on("seek", () => saveRef.current());
       player.on("error", () => {
-        if (usingProxyRef.current) fallBackOnce();
-        else failDirect();
+        advanceStage();
       });
       playerRef.current = player as unknown as { destroy: () => void };
       timer = setInterval(() => saveRef.current(), 10000);
@@ -289,6 +492,7 @@ export function PlayerView(p: Props) {
       playerRef.current?.destroy();
       playerRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playUrl]);
 
   const lat = (sid: string): string => {
@@ -337,9 +541,9 @@ export function PlayerView(p: Props) {
               </div>
             )}
             <DanmakuOverlay lines={danmaku} enabled={danmakuOn} />
-            {fallbackNotice && playUrl && (
+            {notice && playUrl && (
               <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-white/10 bg-black/70 px-3 py-1 text-xs text-white">
-                已自动切换直连播放
+                {notice}
               </div>
             )}
           </div>
@@ -361,6 +565,9 @@ export function PlayerView(p: Props) {
           danmakuOn={danmakuOn}
           danmakuCount={danmaku.length}
           onToggleDanmaku={() => setDanmaku((v) => !v)}
+          skipIntro={skip.intro}
+          skipOutro={skip.outro}
+          onSkipChange={onSkipChange}
         />
 
         {detail?.desc && <p className="mt-4 text-[13px] leading-relaxed text-[#94A3B8]">{detail.desc}</p>}

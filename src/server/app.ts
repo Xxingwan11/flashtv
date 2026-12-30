@@ -7,7 +7,7 @@ import { EmbyClient, type FetchFn } from "./engine/emby.js";
 import { filterM3u8 } from "./engine/m3u8.js";
 import { MaccmsClient } from "./engine/maccms.js";
 import type { MetricsTracker } from "./engine/metrics.js";
-import { MAX_KEY_BYTES, MAX_M3U8_BYTES, MAX_SEG_BYTES, SafeFetchError, safeFetchBytes, safeFetchText } from "./engine/safe_fetch.js";
+import { MAX_KEY_BYTES, MAX_M3U8_BYTES, MAX_SEG_BYTES, SafeFetchError, safeFetchBytes, safeFetchStream, safeFetchText } from "./engine/safe_fetch.js";
 import { TokenBucketLimiter, verifyM3u8Signature, verifySessionToken } from "./engine/security.js";
 import { registerDetail } from "./routes/detail.js";
 import { registerLibrary } from "./routes/library.js";
@@ -240,14 +240,14 @@ export function createApp(opts: CreateAppOptions): Hono {
       if (!ok) return c.json({ error: "invalid signature" }, 403);
     }
     try {
-      const { bytes } = await safeFetchBytes(url, {
+      const { stream, contentType } = await safeFetchStream(url, {
         maxBytes: MAX_SEG_BYTES,
         fetcher: opts.fetcher,
         headers: { "User-Agent": "Mozilla/5.0" },
       });
-      return new Response(new Uint8Array(bytes), {
+      return new Response(stream as unknown as BodyInit, {
         headers: {
-          "Content-Type": "video/mp2t",
+          "Content-Type": contentType || "video/mp2t",
           "Cache-Control": "private, max-age=600",
         },
       });

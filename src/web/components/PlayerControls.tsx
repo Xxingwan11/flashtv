@@ -23,6 +23,9 @@ interface Props {
   danmakuOn: boolean;
   danmakuCount: number;
   onToggleDanmaku: () => void;
+  skipIntro: number;
+  skipOutro: number;
+  onSkipChange: (intro: number, outro: number) => void;
 }
 
 export function PlayerControls(p: Props) {
@@ -72,6 +75,29 @@ export function PlayerControls(p: Props) {
               {p.danmakuOn && p.danmakuCount > 0 ? ` (${p.danmakuCount})` : ""}
             </button>
           )}
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#94A3B8]">
+          <label className="flex items-center gap-1.5">
+            跳过片头 (秒)
+            <input
+              type="number"
+              min={0}
+              value={p.skipIntro}
+              onChange={(e) => p.onSkipChange(Number(e.target.value) || 0, p.skipOutro)}
+              className="w-16 rounded-lg border border-white/[0.08] bg-[#0B0D12]/60 px-2 py-1 text-xs text-white"
+            />
+          </label>
+          <label className="flex items-center gap-1.5">
+            跳过片尾 (秒)
+            <input
+              type="number"
+              min={0}
+              value={p.skipOutro}
+              onChange={(e) => p.onSkipChange(p.skipIntro, Number(e.target.value) || 0)}
+              className="w-16 rounded-lg border border-white/[0.08] bg-[#0B0D12]/60 px-2 py-1 text-xs text-white"
+            />
+          </label>
         </div>
 
         {p.alts.length > 0 && (
