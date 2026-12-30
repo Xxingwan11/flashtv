@@ -69,7 +69,7 @@ export function createApp(opts: CreateAppOptions): Hono {
   const app = new Hono();
   const sessionSecret = opts.sessionSecret ?? opts.signingSecret ?? "flashtv-dev-secret";
   const signingSecret = opts.signingSecret ?? opts.sessionSecret ?? "flashtv-dev-secret";
-  const m3u8Limiter = opts.limiter ?? new TokenBucketLimiter();
+  const m3u8Limiter = opts.limiter ?? new TokenBucketLimiter(120, 20);
 
   app.use("*", async (c, next) => {
     c.header("X-Content-Type-Options", "nosniff");

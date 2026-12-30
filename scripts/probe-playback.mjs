@@ -106,21 +106,27 @@ async function probeSource(base, password, kw, src) {
     const eps = d.json?.episodes ?? d.json?.video?.episodes ?? [];
     const hit = eps.find((e) => /\.m3u8(\?|$)/i.test(e?.url ?? ""));
     if (!hit) { r.note = "no m3u8 episode"; return r; }
-    epUrl = hit.proxyUrl && /^\/api\/m3u8/.test(hit.proxyUrl) ? `${base}${hit.proxyUrl}` : hit.url;
+    epUrl = hit.url;
     r.detailM3u8 = true;
   } catch (e) {
     r.note = `detail err: ${e?.message ?? e}`;
     return r;
   }
   // 3) /api/m3u8 rewrite check
-  const m3u8Url = /^https?:\/\//i.test(epUrl)
-    ? `${base}/api/m3u8?ts=1&url=${encodeURIComponent(epUrl)}`
-    : (/[?&]ts=1/.test(epUrl) ? epUrl : `${epUrl}${epUrl.includes("?") ? "&" : "?"}ts=1`);
+  const m3u8Url = `${base}/api/m3u8?ts=1&url=${encodeURIComponent(epUrl)}`;
   let playlist = "";
   try {
     const m = await fetchJson(m3u8Url, { password });
     playlist = m.text ?? "";
     if (!m.ok || !playlist.includes("#EXTM3U")) { r.note = `m3u8 http ${m.status}`; return r; }
+    if (playlist.includes("#EXT-X-STREAM-INF")) {
+      const variant = playlist.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith("#"));
+      if (variant) {
+        const subUrl = variant.startsWith("http") ? variant : `${base}${variant}`;
+        const sub = await fetchJson(subUrl, { password });
+        if (sub.ok && (sub.text ?? "").includes("#EXTM3U")) playlist = sub.text ?? playlist;
+      }
+    }
     r.rewriteOk = playlist.includes("/api/m3u8/seg?url=");
   } catch (e) {
     r.note = `m3u8 err: ${e?.message ?? e}`;
@@ -234,6 +240,10 @@ async function main() {
   if (!args.apply) {
     console.log("dry-run: no changes made. Re-run with --apply to keep ONLY the fastest Top N enabled.");
     return;
+  }
+  if (okCount < 3) {
+    console.error(`refusing --apply: only ${okCount} verified source(s) (< 3 minimum)`);
+    process.exit(1);
   }
   const keep = new Set(ranked.filter((r) => r.verified).slice(0, args.top).map((r) => r.id));
   console.log(`apply: enabling ${keep.size} source(s), disabling the rest ...`);
