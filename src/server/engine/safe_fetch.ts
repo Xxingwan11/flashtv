@@ -2,6 +2,7 @@ import { isAllowedUntrustedUrl } from "../../shared/schema.js";
 
 export const MAX_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_M3U8_BYTES = 1 * 1024 * 1024;
+export const MAX_KEY_BYTES = 4096;
 
 export class SafeFetchError extends Error {
   constructor(
@@ -25,10 +26,10 @@ interface SafeFetchOpts {
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 /** Manual-redirect fetch with per-hop allowlist check and byte cap. */
-export async function safeFetchText(
+export async function safeFetchBytes(
   url: string,
   opts: SafeFetchOpts,
-): Promise<{ text: string; finalUrl: string }> {
+): Promise<{ bytes: Uint8Array; finalUrl: string }> {
   const maxRedirects = opts.maxRedirects ?? 3;
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const doFetch: FetchFn = opts.fetcher ?? fetch;
@@ -58,9 +59,9 @@ export async function safeFetchText(
     if (len !== null && Number(len) > opts.maxBytes) throw new SafeFetchError("response too large", 413);
     const reader = res.body?.getReader();
     if (!reader) {
-      const text = await res.text();
-      if (text.length > opts.maxBytes) throw new SafeFetchError("response too large", 413);
-      return { text, finalUrl: currentUrl };
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength > opts.maxBytes) throw new SafeFetchError("response too large", 413);
+      return { bytes: new Uint8Array(ab), finalUrl: currentUrl };
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -84,6 +85,14 @@ export async function safeFetchText(
       buf.set(c, off);
       off += c.byteLength;
     }
-    return { text: new TextDecoder().decode(buf), finalUrl: currentUrl };
+    return { bytes: buf, finalUrl: currentUrl };
   }
+}
+
+export async function safeFetchText(
+  url: string,
+  opts: SafeFetchOpts,
+): Promise<{ text: string; finalUrl: string }> {
+  const { bytes, finalUrl } = await safeFetchBytes(url, opts);
+  return { text: new TextDecoder().decode(bytes), finalUrl };
 }

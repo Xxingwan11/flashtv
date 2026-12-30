@@ -5,6 +5,10 @@ export interface M3u8FilterOptions {
   adHosts?: string[];
   /** Max total seconds of a DISCONTINUITY-bounded burst treated as ads. Default: 16. */
   maxAdBurstSec?: number;
+  /** Rewrite resolved #EXT-X-KEY URI (e.g. through /api/m3u8/key to avoid geo/CORS 444). */
+  rewriteKeyUri?: (absUrl: string) => string;
+  /** Rewrite resolved master-playlist variant URI (e.g. through /api/m3u8). */
+  rewriteVariantUri?: (absUrl: string) => string;
 }
 
 const EXTINF_RE = /^#EXTINF:([0-9.]+)/;
@@ -29,31 +33,42 @@ function hostOf(uri: string): string {
 }
 
 /** Resolve relative segment + KEY/MAP URIs against the playlist URL. */
-function resolveUris(lines: string[], base: string): string[] {
+function resolveUris(lines: string[], base: string, rewriteKeyUri?: (absUrl: string) => string): string[] {
   return lines.map((line) => {
     const t = line.trim();
     if (t === "" || t.startsWith("#EXT-X-STREAM-INF") || t.startsWith("#EXT-X-SESSION")) return line;
     if (t.startsWith("#") && t.includes('URI="')) {
-      return line.replace(URI_ATTR_RE, (_m, u) => `URI="${resolveOne(u as string, base)}"`);
+      return line.replace(URI_ATTR_RE, (_m, u) => {
+        const resolved = resolveOne(u as string, base);
+        const out = t.startsWith("#EXT-X-KEY") && rewriteKeyUri ? rewriteKeyUri(resolved) : resolved;
+        return `URI="${out}"`;
+      });
     }
     if (!t.startsWith("#")) return resolveOne(line, base);
     return line;
   });
 }
 
-/**
- * Filter a media playlist: resolve relative URLs, drop ad-host segments and
- * short DISCONTINUITY-bounded bursts. Master playlists pass through untouched.
- */
 export function filterM3u8(content: string, baseUrl: string, opts: M3u8FilterOptions = {}): string {
   if (!content.includes("#EXTM3U")) return content;
-  if (content.includes("#EXT-X-STREAM-INF")) return content;
+  if (content.includes("#EXT-X-STREAM-INF")) {
+    if (!opts.rewriteVariantUri) return content;
+    const rw = opts.rewriteVariantUri;
+    return content
+      .split(/\r?\n/)
+      .map((line) => {
+        const t = line.trim();
+        if (!t || t.startsWith("#")) return line;
+        return rw(resolveOne(t, baseUrl));
+      })
+      .join("\n");
+  }
 
   const adHosts = new Set((opts.adHosts ?? []).map((h) => h.toLowerCase()));
   const maxBurst = opts.maxAdBurstSec ?? 16;
 
   const raw = content.split(/\r?\n/);
-  const lines = resolveUris(raw, baseUrl);
+  const lines = resolveUris(raw, baseUrl, opts.rewriteKeyUri);
   const drop = new Array<boolean>(lines.length).fill(false);
 
   const durationAt = (i: number): number => {
