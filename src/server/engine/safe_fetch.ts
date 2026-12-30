@@ -4,6 +4,7 @@ export const MAX_JSON_BYTES = 2 * 1024 * 1024;
 export const MAX_M3U8_BYTES = 1 * 1024 * 1024;
 export const MAX_KEY_BYTES = 4096;
 export const MAX_SEG_BYTES = 12 * 1024 * 1024;
+export const MAX_IMG_BYTES = 5 * 1024 * 1024;
 
 export class SafeFetchError extends Error {
   constructor(
@@ -30,7 +31,7 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 export async function safeFetchBytes(
   url: string,
   opts: SafeFetchOpts,
-): Promise<{ bytes: Uint8Array; finalUrl: string }> {
+): Promise<{ bytes: Uint8Array; finalUrl: string; contentType: string | null }> {
   const maxRedirects = opts.maxRedirects ?? 3;
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const doFetch: FetchFn = opts.fetcher ?? fetch;
@@ -58,11 +59,12 @@ export async function safeFetchBytes(
     }
     const len = res.headers.get("content-length");
     if (len !== null && Number(len) > opts.maxBytes) throw new SafeFetchError("response too large", 413);
+    const contentType = res.headers.get("content-type");
     const reader = res.body?.getReader();
     if (!reader) {
       const ab = await res.arrayBuffer();
       if (ab.byteLength > opts.maxBytes) throw new SafeFetchError("response too large", 413);
-      return { bytes: new Uint8Array(ab), finalUrl: currentUrl };
+      return { bytes: new Uint8Array(ab), finalUrl: currentUrl, contentType };
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -86,7 +88,7 @@ export async function safeFetchBytes(
       buf.set(c, off);
       off += c.byteLength;
     }
-    return { bytes: buf, finalUrl: currentUrl };
+    return { bytes: buf, finalUrl: currentUrl, contentType };
   }
 }
 

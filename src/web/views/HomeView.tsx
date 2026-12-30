@@ -1,6 +1,6 @@
 import { Flame, Heart, History, Play, Plus, Sparkles, Tv } from "lucide-react";
 import { useEffect, useState } from "react";
-import { PosterCard, PosterSkeleton } from "../components/PosterCard.js";
+import { PosterCard, PosterSkeleton, posterProxyUrl } from "../components/PosterCard.js";
 import type { FavoriteItem, VideoItem, WatchProgress } from "../lib/types.js";
 
 export type HomeCategory = "all" | "movies" | "series" | "anime";
@@ -105,17 +105,26 @@ export function HomeView(p: Props) {
   const discover = p.discover ?? [];
   const hero = p.hero ?? discover.find((v) => v.cover) ?? null;
   const heroBlurb = hero?.blurb ?? hero?.desc ?? "";
+  const [heroSrc, setHeroSrc] = useState(() => posterProxyUrl(hero?.cover));
+  useEffect(() => {
+    setHeroSrc(posterProxyUrl(hero?.cover));
+  }, [hero?.cover]);
 
   return (
     <div>
       {category === "all" && hero && (
         <section className="relative min-h-[380px] w-full overflow-hidden md:h-[500px]">
-          {hero.cover && (
+          {heroSrc && (
             <img
-              src={hero.cover}
+              src={heroSrc}
               alt=""
               aria-hidden
               className="absolute inset-0 h-full w-full object-cover object-center"
+              onError={() => {
+                const retry = hero.cover ? `/api/img?url=${encodeURIComponent(hero.cover)}` : "";
+                if (retry && heroSrc !== retry) setHeroSrc(retry);
+                else setHeroSrc("");
+              }}
             />
           )}
           <div

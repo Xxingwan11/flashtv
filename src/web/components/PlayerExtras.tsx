@@ -70,6 +70,51 @@ export function DanmakuOverlay({ lines, enabled }: { lines: string[]; enabled: b
   );
 }
 
+export interface DanmakuItem {
+  text: string;
+  time: number;
+  color: string;
+  mode: 0 | 1 | 2;
+}
+
+function normalizeDanmakuItem(d: unknown, i: number): DanmakuItem | null {
+  if (typeof d === "string") {
+    return d.length > 0 ? { text: d, time: (i * 6) % 600, color: "#ffffff", mode: 0 } : null;
+  }
+  if (typeof d !== "object" || d === null) return null;
+  const o = d as Record<string, unknown>;
+  const text = o["text"] ?? o["content"] ?? o["danmu"];
+  if (typeof text !== "string" || text.length === 0) return null;
+  const rawTime = o["time"] ?? o["start"] ?? o["position"] ?? o["p"];
+  let time = typeof rawTime === "string" && rawTime.includes(",") ? Number(rawTime.split(",")[0]) : Number(rawTime);
+  if (!Number.isFinite(time) || time < 0) time = (i * 6) % 600;
+  const rawMode = o["mode"] ?? o["type"];
+  const mode: 0 | 1 | 2 = rawMode === 1 || rawMode === "1" || rawMode === "top" ? 1 : rawMode === 2 || rawMode === "2" || rawMode === "bottom" ? 2 : 0;
+  const color = typeof o["color"] === "string" && (o["color"] as string).length > 0 ? (o["color"] as string) : "#ffffff";
+  return { text, time, color, mode };
+}
+
+/** Structured danmaku fetch for artplayer-plugin-danmuku; tolerates unknown provider shapes. */
+export async function loadDanmakuItems(apiUrl: string, title: string, episode: string): Promise<DanmakuItem[]> {
+  try {
+    const u = `${apiUrl}${apiUrl.includes("?") ? "&" : "?"}title=${encodeURIComponent(title)}&episode=${encodeURIComponent(episode)}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(u, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = (await res.json()) as unknown;
+    const arr = Array.isArray(data) ? data : (data as { danmaku?: unknown; list?: unknown })?.danmaku ?? (data as { list?: unknown })?.list;
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .map((d, i) => normalizeDanmakuItem(d, i))
+      .filter((d): d is DanmakuItem => d !== null)
+      .slice(0, 500);
+  } catch {
+    return [];
+  }
+}
+
 /** Best-effort danmaku fetch; tolerates unknown provider shapes. */
 export async function loadDanmaku(apiUrl: string, title: string, episode: string): Promise<string[]> {
   try {

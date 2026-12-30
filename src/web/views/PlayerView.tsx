@@ -1,6 +1,6 @@
 import { ArrowLeft, Heart } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DanmakuOverlay, ExternalPlayerBar, loadDanmaku } from "../components/PlayerExtras.js";
+import { DanmakuOverlay, ExternalPlayerBar, loadDanmaku, loadDanmakuItems } from "../components/PlayerExtras.js";
 import { PlayerControls, type AltSource } from "../components/PlayerControls.js";
 import { api, playbackUrl, streamSearch } from "../lib/api.js";
 import type { DetailResult, SourceHealth, VideoItem } from "../lib/types.js";
@@ -10,11 +10,13 @@ interface Props {
   videoId: string;
   title: string;
   cover: string;
+  initialEpIndex?: number;
+  initialPosition?: number;
   danmuApiUrl?: string;
   isFav: boolean;
   onToggleFav: () => void;
   onBack: () => void;
-  onSwitch: (source: string, videoId: string, title: string, cover: string) => void;
+  onSwitch: (source: string, videoId: string, title: string, cover: string, epIndex?: number, position?: number) => void;
 }
 
 type Alt = AltSource;
@@ -56,6 +58,7 @@ export function PlayerView(p: Props) {
   const [danmaku, setDanmakuLines] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [directFallback, setDirectFallback] = useState(false);
+  const [pluginDanmaku, setPluginDanmaku] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [skip, setSkip] = useState(() => readSkip(p.source, p.videoId));
   const boxRef = useRef<HTMLDivElement>(null);
@@ -81,8 +84,10 @@ export function PlayerView(p: Props) {
         if (dead) return;
         setDetail(d);
         const pending = altResumeRef.current;
-        if (pending && d.episodes.length > 0) {
-          setEpIndex(Math.min(pending.epIndex, d.episodes.length - 1));
+        altResumeRef.current = null;
+        const wantEp = p.initialEpIndex ?? pending?.epIndex;
+        if (typeof wantEp === "number" && Number.isFinite(wantEp) && d.episodes.length > 0) {
+          setEpIndex(Math.min(Math.max(0, Math.floor(wantEp)), d.episodes.length - 1));
         } else {
           setEpIndex(0);
         }
@@ -93,7 +98,7 @@ export function PlayerView(p: Props) {
     return () => {
       dead = true;
     };
-  }, [p.source, p.videoId]);
+  }, [p.source, p.videoId, p.initialEpIndex]);
 
   // Skip intro/outro settings per video.
   useEffect(() => {
@@ -185,6 +190,8 @@ export function PlayerView(p: Props) {
     }
   }, [p.danmuApiUrl, danmakuOn, ep, detail?.title, p.title]);
 
+  const danmakuOnRef = useRef(danmakuOn);
+  danmakuOnRef.current = danmakuOn;
   const usingProxyRef = useRef(usingProxy);
   usingProxyRef.current = usingProxy;
   const tsRelayRef = useRef(tsRelay);
@@ -213,7 +220,10 @@ export function PlayerView(p: Props) {
   // Refresh resume (刷新续播): load saved position for this episode.
   useEffect(() => {
     didResumeRef.current = false;
-    resumeRef.current = null;
+    resumeRef.current =
+      typeof p.initialPosition === "number" && Number.isFinite(p.initialPosition) && p.initialPosition > 1
+        ? { position: p.initialPosition }
+        : null;
     lastTimeRef.current = 0;
     if (!rawUrl) return;
     const key = `${p.source}:${p.videoId}:${epIndex}`;
@@ -221,7 +231,7 @@ export function PlayerView(p: Props) {
     fetch(`/api/progress?key=${encodeURIComponent(key)}`, { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d: unknown) => {
-        if (dead) return;
+        if (dead || resumeRef.current) return;
         const pos = (d as { progress?: { position?: unknown } } | null)?.progress?.position;
         if (typeof pos === "number" && Number.isFinite(pos)) resumeRef.current = { position: pos };
       })
@@ -229,7 +239,7 @@ export function PlayerView(p: Props) {
     return () => {
       dead = true;
     };
-  }, [p.source, p.videoId, epIndex, rawUrl]);
+  }, [p.source, p.videoId, epIndex, rawUrl, p.initialPosition]);
 
   // Persist progress on page unload.
   useEffect(() => {
@@ -277,6 +287,7 @@ export function PlayerView(p: Props) {
     let hlsRef: { destroy: () => void } | null = null;
     playerRef.current?.destroy();
     playerRef.current = null;
+    setPluginDanmaku(false);
     if (!playUrl || !boxRef.current) return () => undefined;
     const mount = boxRef.current;
     const captureTime = (): number => {
@@ -320,7 +331,7 @@ export function PlayerView(p: Props) {
         triedAltsRef.current.add(`${pick.source}:${pick.id}`);
         altResumeRef.current = { epIndex: epIndexRef.current, time: t };
         showNoticeRef.current("当前线路异常，已自动切换备用源");
-        props.onSwitch(pick.source, pick.id, props.title, pick.cover);
+        props.onSwitch(pick.source, pick.id, props.title, pick.cover, epIndexRef.current, Math.floor(t));
       }
     };
     const failDirect = (): void => {
@@ -332,6 +343,25 @@ export function PlayerView(p: Props) {
         import("hls.js"),
       ]);
       if (dead) return;
+      // Real in-player danmaku: lazy-load the plugin only when needed so the
+      // initial bundle stays small; falls back to the overlay when unavailable.
+      type ArtPlugins = NonNullable<ConstructorParameters<typeof Artplayer>[0]["plugins"]>;
+      let extraPlugins: ArtPlugins = [];
+      if (pRef.current.danmuApiUrl && danmakuOnRef.current) {
+        try {
+          const [{ default: artplayerPluginDanmuku }] = await Promise.all([
+            import("artplayer-plugin-danmuku"),
+          ]);
+          if (dead) return;
+          const items = await loadDanmakuItems(pRef.current.danmuApiUrl ?? "", detail?.title ?? pRef.current.title, ep?.name ?? "");
+          if (dead) return;
+          if (items.length > 0) {
+            extraPlugins = [artplayerPluginDanmuku({ danmuku: items, speed: 6, opacity: 0.85, fontSize: 22 })];
+          }
+        } catch {
+          extraPlugins = [];
+        }
+      }
       const isHls = /\.m3u8(\?|$)/i.test(rawUrl) || playUrl.startsWith("/api/m3u8");
       const readRate = (): number => {
         try {
@@ -361,6 +391,7 @@ export function PlayerView(p: Props) {
         mutex: true,
         setting: true,
         theme: "#F59E0B",
+        plugins: extraPlugins,
         moreVideoAttr: { crossOrigin: "anonymous" },
         customType: {
           m3u8: (video: HTMLVideoElement, url: string) => {
@@ -479,6 +510,7 @@ export function PlayerView(p: Props) {
         advanceStage();
       });
       playerRef.current = player as unknown as { destroy: () => void };
+      if (!dead && extraPlugins.length > 0) setPluginDanmaku(true);
       timer = setInterval(() => saveRef.current(), 10000);
     })();
     return () => {
@@ -494,6 +526,22 @@ export function PlayerView(p: Props) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playUrl]);
+
+  // Toggle the in-player danmaku layer without rebuilding the player.
+  useEffect(() => {
+    const plugin = (
+      playerRef.current as unknown as {
+        plugins?: { artplayerPluginDanmuku?: { show?: () => void; hide?: () => void } };
+      } | null
+    )?.plugins?.artplayerPluginDanmuku;
+    if (!plugin) return;
+    try {
+      if (danmakuOn) plugin.show?.();
+      else plugin.hide?.();
+    } catch {
+      /* ignore plugin toggle errors */
+    }
+  }, [danmakuOn, pluginDanmaku]);
 
   const lat = (sid: string): string => {
     const h = health[sid];
@@ -540,7 +588,7 @@ export function PlayerView(p: Props) {
                 {detail ? "暂无可播放的剧集" : "加载中…"}
               </div>
             )}
-            <DanmakuOverlay lines={danmaku} enabled={danmakuOn} />
+            <DanmakuOverlay lines={danmaku} enabled={danmakuOn && !pluginDanmaku} />
             {notice && playUrl && (
               <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-white/10 bg-black/70 px-3 py-1 text-xs text-white">
                 {notice}
@@ -555,7 +603,10 @@ export function PlayerView(p: Props) {
           onEp={setEpIndex}
           alts={alts}
           latencyOf={lat}
-          onSwitch={(a) => p.onSwitch(a.source, a.id, p.title, a.cover)}
+          onSwitch={(a) => {
+            const v = boxRef.current?.querySelector("video");
+            p.onSwitch(a.source, a.id, p.title, a.cover, epIndexRef.current, Math.floor(v?.currentTime ?? 0));
+          }}
           proxy={proxy}
           isEmby={p.source === "emby"}
           onToggleProxy={() => setProxy((v) => !v)}

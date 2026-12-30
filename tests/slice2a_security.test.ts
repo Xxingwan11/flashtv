@@ -660,3 +660,53 @@ describe("admin env-password login and discover wall", () => {
     expect(await res.json()).toEqual({ source: "", items: [] });
   });
 });
+
+/* ---------- /api/img poster proxy ---------- */
+
+describe("img proxy", () => {
+  const PNG: Uint8Array<ArrayBuffer> = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const JPEG: Uint8Array<ArrayBuffer> = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+  function imgApp(body: Uint8Array<ArrayBuffer>, contentType: string) {
+    const fetcher = (async () =>
+      new Response(new Blob([body], { type: contentType }), {
+        status: 200,
+        headers: { "content-type": contentType },
+      })) as typeof fetch;
+    return createApp({ storage: new MemoryStorage(), fetcher });
+  }
+
+  it("proxies valid PNG/JPEG bytes with immutable cache-control", async () => {
+    const png = await imgApp(PNG, "image/png").request(
+      `/api/img?url=${encodeURIComponent("https://cdn.test/a.png")}`,
+    );
+    expect(png.status).toBe(200);
+    expect(png.headers.get("content-type")).toBe("image/png");
+    expect(png.headers.get("cache-control")).toBe("public, max-age=86400, immutable");
+    expect(new Uint8Array(await png.arrayBuffer())).toEqual(PNG);
+
+    const jpg = await imgApp(JPEG, "image/jpeg").request(
+      `/api/img?url=${encodeURIComponent("https://cdn.test/b.jpg")}`,
+    );
+    expect(jpg.status).toBe(200);
+    expect(jpg.headers.get("content-type")).toBe("image/jpeg");
+    expect(jpg.headers.get("cache-control")).toBe("public, max-age=86400, immutable");
+    expect(new Uint8Array(await jpg.arrayBuffer())).toEqual(JPEG);
+  });
+
+  it("rejects SSRF targets with 403", async () => {
+    const app = createApp({ storage: new MemoryStorage(), fetcher: m3u8Fetch() });
+    for (const u of ["http://127.0.0.1/x.png", "http://100.64.0.1/x.png"]) {
+      const r = await app.request(`/api/img?url=${encodeURIComponent(u)}`);
+      expect(r.status).toBe(403);
+    }
+  });
+
+  it("rejects non-image HTML payload with 415", async () => {
+    const html = new TextEncoder().encode("<html><body><script>alert(1)</script></body></html>");
+    const r = await imgApp(html, "text/html").request(
+      `/api/img?url=${encodeURIComponent("https://cdn.test/evil")}`,
+    );
+    expect(r.status).toBe(415);
+  });
+});

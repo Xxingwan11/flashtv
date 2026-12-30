@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface Props {
   title: string;
@@ -11,9 +11,31 @@ interface Props {
   onClick?: () => void;
 }
 
+/** Route douban hotlink-protected posters through the server image proxy. */
+export function posterProxyUrl(raw?: string): string {
+  if (!raw) return "";
+  if (raw.startsWith("/api/img?")) return raw;
+  try {
+    const u = new URL(raw);
+    if (u.hostname.toLowerCase().endsWith("doubanio.com")) {
+      return `/api/img?url=${encodeURIComponent(raw)}`;
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
 export function PosterCard(p: Props) {
   const [loaded, setLoaded] = useState(false);
-  const showImg = !!p.cover;
+  const [src, setSrc] = useState(() => posterProxyUrl(p.cover));
+  const [dead, setDead] = useState(false);
+  useEffect(() => {
+    setSrc(posterProxyUrl(p.cover));
+    setDead(false);
+    setLoaded(false);
+  }, [p.cover]);
+  const showImg = !!src && !dead;
   const badge = p.emby4k ? "4K Emby" : (p.remarks ?? "");
   return (
     <button
@@ -25,11 +47,19 @@ export function PosterCard(p: Props) {
         {!loaded && showImg && <div className="absolute inset-0 animate-pulse bg-[#1C202B]" aria-hidden />}
         {showImg && (
           <img
-            src={p.cover}
+            src={src}
             alt={p.title}
             loading="lazy"
             onLoad={() => setLoaded(true)}
-            onError={() => setLoaded(true)}
+            onError={() => {
+              const retry = p.cover ? `/api/img?url=${encodeURIComponent(p.cover)}` : "";
+              if (retry && src !== retry) {
+                setSrc(retry);
+                return;
+              }
+              setDead(true);
+              setLoaded(true);
+            }}
             className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
               loaded ? "opacity-100" : "opacity-0"
             }`}

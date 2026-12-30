@@ -7,7 +7,7 @@ import { EmbyClient, type FetchFn } from "./engine/emby.js";
 import { filterM3u8 } from "./engine/m3u8.js";
 import { MaccmsClient } from "./engine/maccms.js";
 import type { MetricsTracker } from "./engine/metrics.js";
-import { MAX_KEY_BYTES, MAX_M3U8_BYTES, MAX_SEG_BYTES, SafeFetchError, safeFetchBytes, safeFetchStream, safeFetchText } from "./engine/safe_fetch.js";
+import { MAX_IMG_BYTES, MAX_KEY_BYTES, MAX_M3U8_BYTES, MAX_SEG_BYTES, SafeFetchError, safeFetchBytes, safeFetchStream, safeFetchText } from "./engine/safe_fetch.js";
 import { TokenBucketLimiter, verifyM3u8Signature, verifySessionToken } from "./engine/security.js";
 import { registerDetail } from "./routes/detail.js";
 import { registerLibrary } from "./routes/library.js";
@@ -45,6 +45,7 @@ const PUBLIC_PATHS = new Set([
   "/api/m3u8",
   "/api/m3u8/key",
   "/api/m3u8/seg",
+  "/api/img",
 ]);
 
 const isPublicPath = (path: string): boolean =>
@@ -54,6 +55,34 @@ const isExpired = (iso?: string): boolean => !!iso && Date.parse(iso) <= Date.no
 
 const clientIp = (c: Context): string =>
   c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+
+/** Sniff image bytes; returns a safe image Content-Type or null (reject HTML/script/SVG). */
+const sniffImageContentType = (bytes: Uint8Array, contentType: string | null): string | null => {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  ) return "image/png";
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61
+  ) return "image/gif";
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return "image/webp";
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70 &&
+    bytes[8] === 0x61 && bytes[9] === 0x76 && bytes[10] === 0x69 && bytes[11] === 0x66
+  ) return "image/avif";
+  const ct = (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (ct.startsWith("image/") && !ct.includes("svg")) return ct;
+  return null;
+};
 
 const sessionCookie = (c: Context): string => {
   const raw = c.req.header("Cookie") ?? c.req.header("cookie") ?? "";
@@ -249,6 +278,50 @@ export function createApp(opts: CreateAppOptions): Hono {
         headers: {
           "Content-Type": contentType || "video/mp2t",
           "Cache-Control": "private, max-age=600",
+        },
+      });
+    } catch (err) {
+      if (err instanceof SafeFetchError) {
+        const status = err.status === 403 || err.status === 413 ? err.status : 502;
+        return c.json({ error: err.message }, status as 403 | 413 | 502);
+      }
+      return c.json({ error: "fetch failed" }, 502);
+    }
+  });
+
+  // SSRF-guarded poster image proxy (5MB cap, douban hotlink headers, image sniff).
+  app.get("/api/img", async (c) => {
+    const ctx = c as unknown as Context<{ Variables: Vars }>;
+    const uid = ctx.get("uid");
+    if (!m3u8Limiter.allow(uid ? `u:${uid}` : `ip:${clientIp(c)}`)) {
+      return c.json({ error: "too many requests" }, 429);
+    }
+    const url = (c.req.query("url") ?? "").trim();
+    if (!url) return c.json({ error: "missing url" }, 400);
+    if (!isAllowedUntrustedUrl(url)) return c.json({ error: "blocked url" }, 403);
+    let host = "";
+    try {
+      host = new URL(url).hostname.toLowerCase();
+    } catch {
+      return c.json({ error: "blocked url" }, 403);
+    }
+    const headers: Record<string, string> = { "User-Agent": "Mozilla/5.0" };
+    if (host.endsWith("doubanio.com") || host.endsWith("douban.com")) {
+      headers["Referer"] = "https://movie.douban.com/";
+    }
+    try {
+      const { bytes, contentType } = await safeFetchBytes(url, {
+        maxBytes: MAX_IMG_BYTES,
+        timeoutMs: 8000,
+        fetcher: opts.fetcher,
+        headers,
+      });
+      const type = sniffImageContentType(bytes, contentType);
+      if (!type) return c.json({ error: "not an image" }, 415);
+      return new Response(new Uint8Array(bytes), {
+        headers: {
+          "Content-Type": type,
+          "Cache-Control": "public, max-age=86400, immutable",
         },
       });
     } catch (err) {

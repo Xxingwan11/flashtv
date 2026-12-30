@@ -14,6 +14,8 @@ interface PlayTarget {
   videoId: string;
   title: string;
   cover: string;
+  initialEpIndex?: number;
+  initialPosition?: number;
 }
 
 const DEFAULT_SITE: SiteConfig = { siteName: "FlashTV", announcement: "", m3u8AdRules: [] };
@@ -95,8 +97,15 @@ export function App() {
     setQuery(q);
     setTab("search");
   };
-  const goPlay = (source: string, videoId: string, title: string, cover: string): void => {
-    setPlay({ source, videoId, title, cover });
+  const goPlay = (
+    source: string,
+    videoId: string,
+    title: string,
+    cover: string,
+    initialEpIndex?: number,
+    initialPosition?: number,
+  ): void => {
+    setPlay({ source, videoId, title, cover, initialEpIndex, initialPosition });
     setTab("player");
   };
 
@@ -173,6 +182,8 @@ export function App() {
           videoId={play.videoId}
           title={play.title}
           cover={play.cover}
+          initialEpIndex={play.initialEpIndex}
+          initialPosition={play.initialPosition}
           danmuApiUrl={site.danmuApiUrl}
           isFav={favorites.some((f) => f.id === `${play.source}:${play.videoId}`)}
           onToggleFav={() => void toggleFav()}
