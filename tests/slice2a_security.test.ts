@@ -529,3 +529,114 @@ describe("site config, backup, dashboard, headers", () => {
     expect(res.headers.get("Content-Security-Policy") ?? "").toContain("default-src");
   });
 });
+
+/* ---------- Admin env-password login + /api/discover ---------- */
+
+describe("admin env-password login and discover wall", () => {
+  const DISCOVER_BODY = {
+    list: [
+      { vod_id: "d1", vod_name: "Discover One", vod_pic: "https://img.test/d1.jpg", vod_year: "2024", vod_remarks: "HD" },
+      { vod_id: "d2", vod_name: "Discover Two", vod_pic: "", vod_year: "2023", vod_remarks: "SD" },
+      { vod_id: "", vod_name: "Broken Item" },
+      { vod_id: "d3", vod_name: "Discover Three", vod_pic: "https://img.test/d3.jpg", vod_year: "2025", vod_remarks: "4K" },
+    ],
+  };
+
+  function discoverApp() {
+    const storage = new MemoryStorage();
+    let fetchCount = 0;
+    const fetcher = (async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify(DISCOVER_BODY), { status: 200 });
+    }) as typeof fetch;
+    const app = createApp({ storage, authPassword: "env-secret", fetcher, limiter: bigLimiter(), requireAuth: true });
+    return { storage, app, calls: () => fetchCount };
+  }
+
+  async function adminCookie(app: ReturnType<typeof createApp>, username: string): Promise<string> {
+    const res = await app.request("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password: "env-secret" }),
+    });
+    expect(res.status).toBe(200);
+    const raw = res.headers.get("set-cookie") ?? "";
+    expect(raw).toContain("HttpOnly");
+    expect(raw).toContain("SameSite=Lax");
+    return (raw.split(";")[0] ?? "").trim();
+  }
+
+  it("admin + authPassword login issues a session cookie that unlocks /api/auth/me and /api/discover", async () => {
+    const { storage, app } = discoverApp();
+    await storage.upsertSource({ id: "pub", name: "Pub", api: "https://pub.test/api", enabled: true, type: "maccms", visibility: "public" });
+    for (const username of ["admin", ""]) {
+      const cookie = await adminCookie(app, username);
+      const me = await app.request("/api/auth/me", { headers: cookieHeader(cookie) });
+      expect(me.status).toBe(200);
+      expect(await me.json()).toMatchObject({ uid: "admin", role: "admin" });
+      const disc = await app.request("/api/discover", { headers: cookieHeader(cookie) });
+      expect(disc.status).toBe(200);
+      const body = (await disc.json()) as { source: string; items: { title: string }[] };
+      expect(body.source).toBe("pub");
+      expect(body.items.length).toBeGreaterThan(0);
+    }
+    const wrong = await app.request("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username: "admin", password: "nope" }),
+    });
+    expect(wrong.status).toBe(401);
+  });
+
+  it("unauthenticated /api/discover returns 401", async () => {
+    const { app } = discoverApp();
+    expect((await app.request("/api/discover")).status).toBe(401);
+  });
+
+  it("discover caches trending items and enforces role visibility", async () => {
+    const { storage, app, calls } = discoverApp();
+    await storage.upsertSource({ id: "pub", name: "Pub", api: "https://pub.test/api", enabled: true, type: "maccms", visibility: "public" });
+    await storage.upsertSource({ id: "viponly", name: "VipOnly", api: "https://viponly.test/api", enabled: true, type: "maccms", visibility: "vip" });
+    await seedUser(storage, "g1", "gpw", "guest");
+    const admin = await adminCookie(app, "admin");
+    const guestLogin = await app.request("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username: "g1", password: "gpw" }),
+    });
+    expect(guestLogin.status).toBe(200);
+    const guest = ((guestLogin.headers.get("set-cookie") ?? "").split(";")[0] ?? "").trim();
+
+    const first = await app.request("/api/discover", { headers: cookieHeader(admin) });
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as { source: string; items: { source: string; title: string; cover: string }[] };
+    expect(firstBody.items.length).toBeGreaterThan(0);
+    // cover-first ordering: every coverless item comes after every item with a cover
+    const firstCoverless = firstBody.items.findIndex((i) => !i.cover);
+    expect(firstCoverless).toBeGreaterThan(0);
+    expect(firstBody.items.slice(0, firstCoverless).every((i) => !!i.cover)).toBe(true);
+    expect(firstBody.items.slice(firstCoverless).every((i) => !i.cover)).toBe(true);
+    // admin sees both sources
+    expect(new Set(firstBody.items.map((i) => i.source))).toEqual(new Set(["pub", "viponly"]));
+    const afterFirst = calls();
+    expect(afterFirst).toBeGreaterThan(0);
+
+    // second call is served from cache: no additional upstream fetches
+    const second = await app.request("/api/discover", { headers: cookieHeader(admin) });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual(firstBody);
+    expect(calls()).toBe(afterFirst);
+
+    // guest sees only the public source
+    const gRes = await app.request("/api/discover", { headers: cookieHeader(guest) });
+    expect(gRes.status).toBe(200);
+    const gBody = (await gRes.json()) as { source: string; items: { source: string }[] };
+    expect(gBody.items.length).toBeGreaterThan(0);
+    expect(new Set(gBody.items.map((i) => i.source))).toEqual(new Set(["pub"]));
+  });
+
+  it("discover falls back to empty when no sources exist", async () => {
+    const { app } = discoverApp();
+    const admin = await adminCookie(app, "admin");
+    const res = await app.request("/api/discover", { headers: cookieHeader(admin) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ source: "", items: [] });
+  });
+});

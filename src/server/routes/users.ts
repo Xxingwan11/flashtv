@@ -7,6 +7,19 @@ export interface UsersDeps {
   storage: StorageAdapter;
   sessionSecret?: string;
   limiter?: TokenBucketLimiter;
+  authPassword?: string;
+}
+
+const encAuth = new TextEncoder();
+
+/** Constant-time string compare (length + byte compare) for env-password login. */
+function safeEqual(a: string, b: string): boolean {
+  const ab = encAuth.encode(a);
+  const bb = encAuth.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
 }
 
 type Vars = { uid?: string; role?: string };
@@ -74,6 +87,18 @@ export function registerUsers(app: Hono, deps: UsersDeps): void {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const username = String(body?.["username"] ?? "").trim();
     const password = String(body?.["password"] ?? "");
+    if (deps.authPassword && (username === "admin" || username === "") && password && safeEqual(password, deps.authPassword)) {
+      const token = await createSessionToken(secret, {
+        uid: "admin",
+        role: "admin",
+        exp: Math.floor(Date.now() / 1000) + sessionTtlSec,
+      });
+      c.header("Set-Cookie", `flashtv_session=${token}; Path=/; HttpOnly; SameSite=Lax`);
+      return c.json({
+        token,
+        user: { id: "admin", username: "admin", role: "admin", subToken: "", disabled: false, createdAt: "" },
+      });
+    }
     if (!username || !password) return c.json({ error: "missing fields" }, 400);
     const user = await storage.getUserByUsername(username).catch(() => null);
     if (!user || !(await verifyPassword(password, user.passwordHash).catch(() => false))) {

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { AuthModal } from "./components/AuthModal.js";
 import { Layout, type Tab } from "./components/Layout.js";
 import { OnboardingModal } from "./components/OnboardingModal.js";
-import { api } from "./lib/api.js";
-import type { FavoriteItem, SiteConfig, WatchProgress } from "./lib/types.js";
+import { api, setUnauthorizedHandler } from "./lib/api.js";
+import type { FavoriteItem, SiteConfig, VideoItem, WatchProgress } from "./lib/types.js";
 import { AdminView } from "./views/AdminView.js";
 import { HomeView } from "./views/HomeView.js";
 import { PlayerView } from "./views/PlayerView.js";
@@ -28,20 +28,40 @@ export function App() {
   const [query, setQuery] = useState("");
   const [play, setPlay] = useState<PlayTarget | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [authHint, setAuthHint] = useState<string | undefined>(undefined);
   const [onboarding, setOnboarding] = useState(false);
+  const [discover, setDiscover] = useState<VideoItem[]>([]);
+  const [discoverLoading, setDiscoverLoading] = useState(true);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthHint("请先登录");
+      setAuthOpen(true);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const openAuth = (hint?: string): void => {
+    setAuthHint(hint);
+    setAuthOpen(true);
+  };
 
   const refreshAll = useCallback(async (): Promise<void> => {
-    const [me, cfg, fav, prog, src] = await Promise.all([
+    setDiscoverLoading(true);
+    const [me, cfg, fav, prog, src, disc] = await Promise.all([
       api.me().catch(() => null),
       api.siteConfig().catch(() => null),
       api.favorites().catch(() => null),
       api.progressList().catch(() => null),
       api.sources().catch(() => null),
+      api.discover().catch(() => null),
     ]);
     if (me) setRole(me.role);
     if (cfg) setSite(cfg);
     if (fav) setFavorites(fav.favorites);
     if (prog) setProgress(prog.progress);
+    if (disc) setDiscover(disc.items);
+    setDiscoverLoading(false);
     if (src && src.sources.length === 0 && me?.role === "admin") setOnboarding(true);
   }, []);
 
@@ -94,7 +114,7 @@ export function App() {
         ) : (
           <button
             type="button"
-            onClick={() => setAuthOpen(true)}
+            onClick={() => openAuth()}
             className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-panel px-3 py-1.5 text-xs text-mute hover:text-paper"
           >
             <LogIn className="h-3.5 w-3.5" /> 登录
@@ -106,6 +126,8 @@ export function App() {
         <HomeView
           continueWatching={progress}
           favorites={favorites}
+          discover={discover}
+          discoverLoading={discoverLoading}
           onSearch={goSearch}
           onPlay={goPlay}
           onRemoveFavorite={(id) =>
@@ -131,7 +153,12 @@ export function App() {
         <AdminView siteConfig={site} onSiteSaved={setSite} onOpenOnboarding={() => setOnboarding(true)} />
       )}
 
-      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} onAuthed={(r) => void refreshAll().then(() => setRole(r))} />
+      <AuthModal
+        open={authOpen}
+        hint={authHint}
+        onClose={() => setAuthOpen(false)}
+        onAuthed={(r) => void refreshAll().then(() => setRole(r))}
+      />
       <OnboardingModal open={onboarding && isAdmin} onClose={() => setOnboarding(false)} onDone={() => void refreshAll()} />
     </Layout>
   );

@@ -1,6 +1,8 @@
 import type { Context, Hono } from "hono";
-import type { Role } from "../../shared/schema.js";
-import type { EmbyClient } from "../engine/emby.js";
+import type { Role, VideoItem } from "../../shared/schema.js";
+import { LruTtlCache } from "../engine/cache.js";
+import type { EmbyClient, FetchFn } from "../engine/emby.js";
+import { MAX_JSON_BYTES, safeFetchText } from "../engine/safe_fetch.js";
 import { MaccmsClient, canRoleAccessSource, streamSearch, type MaccmsSource } from "../engine/maccms.js";
 import type { MetricsTracker } from "../engine/metrics.js";
 import type { StorageAdapter } from "../storage/types.js";
@@ -11,6 +13,44 @@ export interface SearchDeps {
   maccms?: MaccmsClient;
   embySourceId?: string;
   metrics?: MetricsTracker;
+  cache?: LruTtlCache<unknown>;
+  fetcher?: FetchFn;
+}
+
+const DISCOVER_TTL_MS = 30 * 60 * 1000;
+
+interface RawDiscoverVod {
+  vod_id?: unknown;
+  vod_name?: unknown;
+  vod_pic?: unknown;
+  vod_year?: unknown;
+  vod_remarks?: unknown;
+}
+
+function toDiscoverVideo(source: string, v: RawDiscoverVod): VideoItem | null {
+  const id = String(v.vod_id ?? "").trim();
+  const title = String(v.vod_name ?? "").trim();
+  if (!id || !title) return null;
+  return {
+    source,
+    id,
+    title,
+    cover: typeof v.vod_pic === "string" ? v.vod_pic : "",
+    desc: "",
+    year: v.vod_year != null ? String(v.vod_year) : "",
+    remarks: typeof v.vod_remarks === "string" ? v.vod_remarks : "",
+  };
+}
+
+function discoverList(payload: unknown): RawDiscoverVod[] {
+  if (Array.isArray(payload)) return payload as RawDiscoverVod[];
+  if (payload && typeof payload === "object") {
+    const o = payload as Record<string, unknown>;
+    for (const k of ["list", "results", "items", "data"]) {
+      if (Array.isArray(o[k])) return o[k] as RawDiscoverVod[];
+    }
+  }
+  return [];
 }
 
 type Vars = { uid?: string; role?: string };
@@ -29,6 +69,48 @@ async function activeSources(storage: StorageAdapter): Promise<MaccmsSource[]> {
 
 export function registerSearch(app: Hono, deps: SearchDeps): void {
   const client = () => deps.maccms ?? new MaccmsClient();
+  const discoverCache = new LruTtlCache<{ source: string; items: VideoItem[] }>(50, DISCOVER_TTL_MS);
+
+  app.get("/api/discover", async (c) => {
+    const role = roleOf(c);
+    const key = `discover:${role}`;
+    const cached = discoverCache.get(key);
+    if (cached) return c.json(cached);
+    const empty = { source: "", items: [] as VideoItem[] };
+    const all = await activeSources(deps.storage);
+    const visible = all.filter(
+      (s) => (s.type ?? "maccms") === "maccms" && canRoleAccessSource(role, s.visibility ?? "public"),
+    );
+    if (visible.length === 0) return c.json(empty);
+    const health = await deps.storage.listHealth().catch(() => []);
+    const down = new Set(health.filter((h) => h.status === "down").map((h) => h.sourceId));
+    const picked = visible.filter((s) => !down.has(s.id)).slice(0, 3);
+    if (picked.length === 0) return c.json(empty);
+    const collected: VideoItem[] = [];
+    let firstSource = "";
+    for (const s of picked) {
+      if (collected.length >= 24) break;
+      const sep = s.api.includes("?") ? "&" : "?";
+      try {
+        const { text } = await safeFetchText(`${s.api}${sep}ac=detail&pg=1`, {
+          maxBytes: MAX_JSON_BYTES,
+          fetcher: deps.fetcher,
+          timeoutMs: 3000,
+        });
+        const videos = discoverList(JSON.parse(text) as unknown)
+          .map((v) => toDiscoverVideo(s.id, v))
+          .filter((v) => v !== null);
+        if (videos.length > 0 && !firstSource) firstSource = s.id;
+        collected.push(...videos);
+      } catch {
+        /* unhealthy source: skip */
+      }
+    }
+    collected.sort((a, b) => (b.cover ? 1 : 0) - (a.cover ? 1 : 0));
+    const result = { source: firstSource, items: collected.slice(0, 24) };
+    discoverCache.set(key, result);
+    return c.json(result);
+  });
 
   app.get("/api/search", async (c) => {
     const kw = (c.req.query("kw") ?? "").trim();

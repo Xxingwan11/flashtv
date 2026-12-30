@@ -6,6 +6,7 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onAuthed: (role: string) => void;
+  hint?: string;
 }
 
 export function AuthModal(p: Props) {
@@ -21,10 +22,11 @@ export function AuthModal(p: Props) {
     setBusy(true);
     setError("");
     try {
+      const name = username.trim() || (mode === "login" ? "admin" : "");
       const r =
         mode === "login"
-          ? await api.login(username.trim(), password)
-          : await api.register(username.trim(), password, invite.trim());
+          ? await api.login(name, password)
+          : await api.register(name, password, invite.trim());
       p.onAuthed(r.user.role);
       p.onClose();
     } catch (e) {
@@ -58,8 +60,13 @@ export function AuthModal(p: Props) {
             </button>
           ))}
         </div>
+        {p.hint && (
+          <p className="mb-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent">
+            {p.hint}
+          </p>
+        )}
         <div className="flex flex-col gap-3">
-          <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名" className={input} />
+          <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名（站长填 admin）" className={input} />
           <input
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -74,7 +81,7 @@ export function AuthModal(p: Props) {
           {error && <p className="text-xs text-red-400">{error}</p>}
           <button
             type="button"
-            disabled={busy || !username.trim() || !password}
+            disabled={busy || !password || (mode === "register" && !username.trim())}
             onClick={() => void submit()}
             className="rounded-lg bg-accent py-2.5 text-sm font-semibold text-ink hover:bg-accent-h disabled:opacity-40"
           >

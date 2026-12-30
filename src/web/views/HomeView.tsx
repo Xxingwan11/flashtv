@@ -1,11 +1,13 @@
-import { Heart, History, Search } from "lucide-react";
+import { Flame, Heart, History, Search } from "lucide-react";
 import { useState } from "react";
 import { PosterCard } from "../components/PosterCard.js";
-import type { FavoriteItem, WatchProgress } from "../lib/types.js";
+import type { FavoriteItem, VideoItem, WatchProgress } from "../lib/types.js";
 
 interface Props {
   continueWatching: WatchProgress[];
   favorites: FavoriteItem[];
+  discover?: VideoItem[];
+  discoverLoading?: boolean;
   onSearch: (q: string) => void;
   onPlay: (source: string, videoId: string, title: string, cover: string) => void;
   onRemoveFavorite: (id: string) => void;
@@ -53,6 +55,39 @@ export function HomeView(p: Props) {
           </button>
         ))}
       </div>
+
+      <section className="mt-8">
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-mute">
+          <Flame className="h-4 w-4 text-accent" /> 热门推荐
+        </h2>
+        {p.discoverLoading ? (
+          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i}>
+                <div className="aspect-[2/3] w-full animate-pulse rounded-xl border border-white/[0.08] bg-elev" />
+                <div className="mt-1.5 h-3 w-3/4 animate-pulse rounded bg-elev" />
+              </div>
+            ))}
+          </div>
+        ) : (p.discover ?? []).length === 0 ? (
+          <p className="rounded-xl border border-white/[0.08] bg-panel px-4 py-6 text-center text-xs text-mute">
+            暂无推荐，搜索你喜欢的影片吧
+          </p>
+        ) : (
+          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+            {(p.discover ?? []).map((v) => (
+              <PosterCard
+                key={`${v.source}:${v.id}`}
+                title={v.title}
+                cover={v.cover}
+                remarks={v.remarks}
+                year={v.year}
+                onClick={() => p.onPlay(v.source, v.id, v.title, v.cover)}
+              />
+            ))}
+          </div>
+        )}
+      </section>
 
       {p.continueWatching.length > 0 && (
         <section className="mt-8">

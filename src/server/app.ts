@@ -95,6 +95,11 @@ export function createApp(opts: CreateAppOptions): Hono {
       const payload = await verifySessionToken(sessionSecret, token).catch(() => null);
       if (!payload) continue;
       if (payload.role !== "admin" && payload.role !== "vip" && payload.role !== "guest") continue;
+      if (payload.uid === "admin" && opts.authPassword) {
+        ctx.set("uid", "admin");
+        ctx.set("role", "admin");
+        return next();
+      }
       const user = await opts.storage.getUserById(payload.uid).catch(() => null);
       if (!user || user.disabled || isExpired(user.expiresAt)) continue;
       ctx.set("uid", user.id);
@@ -113,7 +118,7 @@ export function createApp(opts: CreateAppOptions): Hono {
 
   app.get("/api/health", (c) => c.json({ ok: true }));
 
-  registerUsers(app, { storage: opts.storage, sessionSecret, limiter: opts.limiter });
+  registerUsers(app, { storage: opts.storage, sessionSecret, limiter: opts.limiter, authPassword: opts.authPassword });
   registerSite(app, { storage: opts.storage, metrics: opts.metrics, circuit: opts.circuit, cache: opts.cache });
   registerSources(app, opts.storage, { fetcher: opts.fetcher });
   const searchDetailShared = {
@@ -122,6 +127,7 @@ export function createApp(opts: CreateAppOptions): Hono {
     maccms: opts.maccms,
     embySourceId: opts.embySourceId,
     metrics: opts.metrics,
+    fetcher: opts.fetcher,
   };
   registerSearch(app, searchDetailShared);
   registerDetail(app, searchDetailShared);

@@ -1,9 +1,11 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createApp } from "./app.js";
 import { EmbyClient } from "./engine/emby.js";
+import { hashPassword } from "./engine/security.js";
 import { SqliteStorage } from "./storage/sqlite.js";
 
 const port = Number(process.env["PORT"] ?? 8080);
@@ -15,7 +17,26 @@ const emby = embyUrl && embyKey
   ? new EmbyClient({ url: embyUrl, apiKey: embyKey, userId: process.env["EMBY_USER_ID"] ?? "" })
   : null;
 
-const app = createApp({ storage, emby, authPassword: process.env["PASSWORD"] || undefined });
+const authPassword = process.env["PASSWORD"] || undefined;
+if (authPassword && !(await storage.getUserByUsername("admin"))) {
+  await storage.upsertUser({
+    id: "admin",
+    username: "admin",
+    role: "admin",
+    passwordHash: await hashPassword(authPassword),
+    subToken: randomBytes(16).toString("hex"),
+    disabled: false,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+const app = createApp({
+  storage,
+  emby,
+  authPassword,
+  sessionSecret: process.env["SESSION_SECRET"] || undefined,
+  signingSecret: process.env["SIGNING_SECRET"] || undefined,
+});
 
 // Serve the Vite SPA build when present; skip silently in dev/test checkouts.
 const webRoot = resolve(process.cwd(), "dist/web");

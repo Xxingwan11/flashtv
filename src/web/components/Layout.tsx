@@ -22,7 +22,7 @@ const tabs: { id: Tab; label: string; icon: typeof Home }[] = [
 export function Layout(p: Props) {
   return (
     <div className="min-h-screen overflow-x-hidden bg-ink text-paper">
-      <div className="mx-auto flex min-h-screen max-w-6xl">
+      <div className="mx-auto flex min-h-screen w-full max-w-[1680px]">
         <aside className="hidden w-[220px] shrink-0 flex-col border-r border-white/[0.08] bg-panel/60 md:flex">
           <div className="flex items-center gap-2 px-5 pt-6 pb-2">
             <Clapperboard className="h-5 w-5 text-accent" />
