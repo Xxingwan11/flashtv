@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.db
+*.db-*
+*.sqlite*
+coverage/
+.vitest/
+.env
+.env.local
+wrangler/.dev/
+.dev.vars
+.DS_Store

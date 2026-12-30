@@ -1,0 +1,13 @@
+name = "flashtv"
+main = "src/server/worker.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+EMBY_URL = ""
+EMBY_API_KEY = ""
+EMBY_USER_ID = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "flashtv"
+database_id = "00000000-0000-0000-0000-000000000000" # replace with `wrangler d1 create flashtv`
