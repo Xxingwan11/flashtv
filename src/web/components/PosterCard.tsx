@@ -14,14 +14,15 @@ interface Props {
 export function PosterCard(p: Props) {
   const [loaded, setLoaded] = useState(false);
   const showImg = !!p.cover;
+  const badge = p.emby4k ? "4K Emby" : (p.remarks ?? "");
   return (
     <button
       type="button"
       onClick={p.onClick}
-      className="group w-full shrink-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-xl"
+      className="group w-full shrink-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 rounded-xl"
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-panel border border-white/[0.08]">
-        {!loaded && <div className="absolute inset-0 bg-elev live-dot" aria-hidden />}
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-[#141720] border border-white/[0.08] transition-transform duration-300 group-hover:scale-[1.03] group-hover:shadow-2xl group-hover:shadow-black/80">
+        {!loaded && showImg && <div className="absolute inset-0 animate-pulse bg-[#1C202B]" aria-hidden />}
         {showImg && (
           <img
             src={p.cover}
@@ -31,37 +32,55 @@ export function PosterCard(p: Props) {
             onError={() => setLoaded(true)}
             className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
               loaded ? "opacity-100" : "opacity-0"
-            } group-hover:scale-[1.03] transition-transform`}
+            }`}
           />
         )}
         {!showImg && (
-          <div className="absolute inset-0 flex items-center justify-center px-2 text-center text-sm text-mute">
+          <div className="absolute inset-0 flex items-center justify-center px-2 text-center text-sm text-[#94A3B8]">
             {p.title}
           </div>
         )}
-        {p.emby4k && (
-          <span className="absolute left-1.5 top-1.5 rounded-md bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-ink">
-            4K Emby
-          </span>
-        )}
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-[linear-gradient(to_top,rgba(0,0,0,0.72),rgba(0,0,0,0))]"
+          aria-hidden
+        />
         {p.sourceCount !== undefined && p.sourceCount > 1 && (
-          <span className="absolute right-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] text-paper border border-white/10">
+          <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white border border-white/10">
             {p.sourceCount} 源
           </span>
         )}
-        {p.remarks && (
-          <span className="absolute bottom-1.5 left-1.5 max-w-[90%] truncate rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] text-paper">
-            {p.remarks}
+        {badge ? (
+          <span
+            className={`absolute right-1.5 top-1.5 max-w-[70%] truncate rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+              p.emby4k
+                ? "bg-[#F59E0B] text-[#0B0D12]"
+                : "bg-black/70 text-white border border-white/10"
+            }`}
+          >
+            {badge}
           </span>
-        )}
+        ) : p.year ? (
+          <span className="absolute right-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] text-white border border-white/10">
+            {p.year}
+          </span>
+        ) : null}
         {p.progress !== undefined && p.progress > 0 && (
-          <div className="absolute bottom-0 left-0 h-0.5 w-full bg-white/10">
-            <div className="h-full bg-accent" style={{ width: `${Math.min(100, p.progress * 100)}%` }} />
+          <div className="absolute bottom-0 left-0 h-[3px] w-full bg-white/10">
+            <div className="h-full bg-[#F59E0B]" style={{ width: `${Math.min(100, p.progress * 100)}%` }} />
           </div>
         )}
       </div>
-      <div className="mt-1.5 truncate text-[13px] text-paper">{p.title}</div>
-      {p.year && <div className="text-[11px] text-mute">{p.year}</div>}
+      <div className="mt-1.5 truncate text-[13px] text-[#F8FAFC]">{p.title}</div>
+      {p.year && <div className="text-[11px] text-[#94A3B8]">{p.year}</div>}
     </button>
+  );
+}
+
+export function PosterSkeleton() {
+  return (
+    <div aria-hidden>
+      <div className="aspect-[2/3] w-full animate-pulse rounded-xl border border-white/[0.08] bg-[#1C202B]" />
+      <div className="mt-1.5 h-3 w-3/4 animate-pulse rounded bg-[#1C202B]" />
+    </div>
   );
 }

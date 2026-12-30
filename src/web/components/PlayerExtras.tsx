@@ -21,16 +21,16 @@ export function ExternalPlayerBar({ url, title }: { url: string; title: string }
     }
   };
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-panel p-4">
-      <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-        <ExternalLink className="h-4 w-4 text-accent" /> 第三方播放 · {title}
+    <div className="rounded-2xl border border-white/[0.08] bg-[#141720] p-4">
+      <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
+        <ExternalLink className="h-4 w-4 text-[#F59E0B]" /> 第三方播放 · <span className="max-w-[60%] truncate">{title}</span>
       </h3>
       <div className="flex flex-wrap gap-2">
         {targets.map((t) => (
           <a
             key={t.name}
             href={t.href}
-            className="rounded-lg border border-white/[0.08] bg-elev px-4 py-2 text-xs text-paper hover:border-accent/50"
+            className="rounded-xl border border-white/[0.08] bg-white/[0.06] px-4 py-2 text-xs text-white transition-colors hover:border-amber-500/50"
           >
             {t.name}
           </a>
@@ -38,9 +38,9 @@ export function ExternalPlayerBar({ url, title }: { url: string; title: string }
         <button
           type="button"
           onClick={() => void copy()}
-          className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-elev px-4 py-2 text-xs text-paper hover:border-accent/50"
+          className="flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.06] px-4 py-2 text-xs text-white transition-colors hover:border-amber-500/50"
         >
-          {copied ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? <Check className="h-3.5 w-3.5 text-[#F59E0B]" /> : <Copy className="h-3.5 w-3.5" />}
           {copied ? "已复制" : "复制链接"}
         </button>
       </div>

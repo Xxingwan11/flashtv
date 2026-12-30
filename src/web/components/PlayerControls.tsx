@@ -25,45 +25,78 @@ interface Props {
 
 export function PlayerControls(p: Props) {
   return (
-    <>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-        <button
-          type="button"
-          onClick={p.onToggleProxy}
-          className={`flex items-center gap-1.5 rounded-full border border-white/[0.08] px-3 py-1.5 ${
-            p.proxy ? "bg-panel text-paper" : "text-mute"
-          }`}
-        >
-          {p.proxy ? <ShieldCheck className="h-3.5 w-3.5 text-accent" /> : <Zap className="h-3.5 w-3.5" />}
-          {p.proxy ? "去广告代理" : p.isEmby ? "Emby 直连" : "源站直连"}
-        </button>
-        {p.danmakuAvailable && (
+    <div className="mt-4 flex flex-col gap-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#141720] p-4">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={p.onToggleDanmaku}
-            className={`flex items-center gap-1.5 rounded-full border border-white/[0.08] px-3 py-1.5 ${
-              p.danmakuOn ? "bg-panel text-paper" : "text-mute"
+            onClick={p.onToggleProxy}
+            className={`flex items-center gap-1.5 rounded-full border border-white/[0.08] px-3 py-1.5 transition-colors ${
+              p.proxy ? "bg-white/[0.08] text-white" : "text-[#94A3B8] hover:text-white"
             }`}
           >
-            <MessageSquare className="h-3.5 w-3.5" /> 弹幕
-            {p.danmakuOn && p.danmakuCount > 0 ? ` (${p.danmakuCount})` : ""}
+            {p.proxy ? <ShieldCheck className="h-3.5 w-3.5 text-[#F59E0B]" /> : <Zap className="h-3.5 w-3.5" />}
+            {p.proxy ? "去广告代理" : p.isEmby ? "Emby 直连" : "源站直连"}
           </button>
+          {p.isEmby && (
+            <span className="rounded-md bg-[#F59E0B] px-1.5 py-0.5 text-[10px] font-semibold text-[#0B0D12]">
+              Emby 4K
+            </span>
+          )}
+          {p.danmakuAvailable && (
+            <button
+              type="button"
+              onClick={p.onToggleDanmaku}
+              aria-pressed={p.danmakuOn}
+              className={`flex items-center gap-1.5 rounded-full border border-white/[0.08] px-3 py-1.5 transition-colors ${
+                p.danmakuOn ? "bg-white/[0.08] text-white" : "text-[#94A3B8] hover:text-white"
+              }`}
+            >
+              <MessageSquare className={`h-3.5 w-3.5 ${p.danmakuOn ? "text-[#F59E0B]" : ""}`} /> 弹幕
+              {p.danmakuOn && p.danmakuCount > 0 ? ` (${p.danmakuCount})` : ""}
+            </button>
+          )}
+        </div>
+
+        {p.alts.length > 0 && (
+          <div className="mt-4">
+            <h3 className="mb-2 text-sm font-semibold text-[#94A3B8]">换源 · {p.alts.length} 个同名源</h3>
+            <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+              {p.alts.map((a) => (
+                <button
+                  key={`${a.source}:${a.id}`}
+                  type="button"
+                  onClick={() => p.onSwitch(a)}
+                  className="flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0B0D12]/60 px-3.5 py-2 text-xs text-[#94A3B8] hover:text-white"
+                >
+                  <Gauge className="h-3.5 w-3.5" />
+                  <span className="max-w-[120px] truncate">{a.source}</span>
+                  {a.source === "emby" && (
+                    <span className="rounded bg-[#F59E0B] px-1 py-px text-[10px] font-semibold text-[#0B0D12]">
+                      Emby 4K
+                    </span>
+                  )}
+                  <span className="text-[#94A3B8]/70">{p.latencyOf(a.source)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         )}
       </div>
 
       {p.episodes.length > 0 && (
-        <div className="mt-4">
-          <h3 className="mb-2 text-sm font-semibold text-mute">选集 · {p.episodes.length} 集</h3>
-          <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#141720] p-4">
+          <h3 className="mb-2 text-sm font-semibold text-[#94A3B8]">选集 · {p.episodes.length} 集</h3>
+          <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10">
             {p.episodes.map((e, i) => (
               <button
                 key={`${e.name}-${i}`}
                 type="button"
                 onClick={() => p.onEp(i)}
-                className={`shrink-0 rounded-lg border px-3.5 py-2 text-xs ${
+                className={`truncate rounded-xl border px-2 py-2 text-xs transition-colors ${
                   i === p.epIndex
-                    ? "border-accent bg-accent/15 text-accent"
-                    : "border-white/[0.08] bg-panel text-mute hover:text-paper"
+                    ? "border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]"
+                    : "border-white/[0.08] bg-[#0B0D12]/60 text-[#94A3B8] hover:text-white"
                 }`}
               >
                 {e.name}
@@ -72,26 +105,6 @@ export function PlayerControls(p: Props) {
           </div>
         </div>
       )}
-
-      {p.alts.length > 0 && (
-        <div className="mt-4">
-          <h3 className="mb-2 text-sm font-semibold text-mute">换源 · {p.alts.length} 个同名源</h3>
-          <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
-            {p.alts.map((a) => (
-              <button
-                key={`${a.source}:${a.id}`}
-                type="button"
-                onClick={() => p.onSwitch(a)}
-                className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-panel px-3.5 py-2 text-xs text-mute hover:text-paper"
-              >
-                <Gauge className="h-3.5 w-3.5" />
-                {a.source}
-                <span className="text-mute/70">{p.latencyOf(a.source)}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </>
+    </div>
   );
 }

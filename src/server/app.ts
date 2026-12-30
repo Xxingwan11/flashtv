@@ -128,6 +128,7 @@ export function createApp(opts: CreateAppOptions): Hono {
     embySourceId: opts.embySourceId,
     metrics: opts.metrics,
     fetcher: opts.fetcher,
+    signingSecret,
   };
   registerSearch(app, searchDetailShared);
   registerDetail(app, searchDetailShared);
@@ -143,7 +144,7 @@ export function createApp(opts: CreateAppOptions): Hono {
     const url = (c.req.query("url") ?? "").trim();
     if (!url) return c.json({ error: "missing url" }, 400);
     if (!isAllowedUntrustedUrl(url)) return c.json({ error: "blocked url" }, 403);
-    if (opts.requireSignedM3u8) {
+    if (opts.requireSignedM3u8 && !ctx.get("role")) {
       const exp = Number(c.req.query("exp") ?? "");
       const sig = c.req.query("sig") ?? "";
       const ok = sig

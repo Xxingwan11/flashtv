@@ -93,6 +93,44 @@ describe("app", () => {
     expect(text).toContain("https://cdn.test/seg1.ts");
   });
 
+  it("detail returns signed proxyUrl that streams #EXTM3U from /api/m3u8", async () => {
+    const secret = "detail-proxy-test-secret";
+    const m3u8Fetch = (async () => new Response(M3U8_SRC, { status: 200 })) as typeof fetch;
+    const storage = new MemoryStorage();
+    await storage.upsertSource({ id: "s1", name: "S1", api: "https://s1.test/api", enabled: true, type: "maccms", visibility: "public" });
+    const app = createApp({
+      storage,
+      maccms: stubMaccms(),
+      cache: new LruTtlCache<string>(50, 60_000),
+      fetcher: m3u8Fetch,
+      requireSignedM3u8: true,
+      signingSecret: secret,
+    });
+    const res = await app.request("/api/detail?source=s1&id=v1");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { episodes: { name: string; url: string; proxyUrl?: string }[] };
+    expect(body.episodes.length).toBeGreaterThan(0);
+    for (const ep of body.episodes) {
+      expect(ep.proxyUrl).toMatch(/^\/api\/m3u8\?url=.*&exp=\d+&sig=[0-9a-f]+$/);
+    }
+    const first = body.episodes[0]!;
+    // HMAC path: locked-down app with requireAuth has no session role, so only a valid sig passes.
+    const lockedStorage = new MemoryStorage();
+    const locked = createApp({
+      storage: lockedStorage,
+      maccms: stubMaccms(),
+      fetcher: m3u8Fetch,
+      requireSignedM3u8: true,
+      signingSecret: secret,
+      requireAuth: true,
+    });
+    const proxied = await locked.request(first.proxyUrl!);
+    expect(proxied.status).toBe(200);
+    expect(await proxied.text()).toContain("#EXTM3U");
+    const tampered = await locked.request("/api/m3u8?url=https://cdn.test/e1.m3u8&exp=9999999999&sig=deadbeef");
+    expect(tampered.status).toBe(403);
+  });
+
   it("favorites round-trip with validation", async () => {
     const { app } = testApp();
     expect((await app.request("/api/favorites", { method: "POST", body: "{}" })).status).toBe(400);

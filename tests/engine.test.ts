@@ -3,6 +3,7 @@ import { LruTtlCache } from "../src/server/engine/cache.js";
 import { CircuitBreaker } from "../src/server/engine/circuit.js";
 import { EmbyClient } from "../src/server/engine/emby.js";
 import { filterM3u8 } from "../src/server/engine/m3u8.js";
+import { parsePlayUrl } from "../src/server/engine/maccms.js";
 
 describe("LruTtlCache", () => {
   it("hits cached values and tracks stats", () => {
@@ -81,6 +82,40 @@ describe("filterM3u8", () => {
   it("passes master playlists through untouched", () => {
     const src = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlow.m3u8";
     expect(filterM3u8(src, "https://cdn.test/master.m3u8")).toBe(src);
+  });
+});
+
+describe("parsePlayUrl", () => {
+  it("returns ONLY .m3u8 episodes when mixed with an HTML player group", () => {
+    const htmlGroup = "第1集$https://play.site/share/abc123#第2集$https://play.site/share/def456";
+    const m3u8Group = "第1集$https://cdn.test/a.m3u8#第2集$https://cdn.test/b.m3u8";
+    const out = parsePlayUrl(`${htmlGroup}$$$${m3u8Group}`);
+    expect(out.map((e) => e.url)).toEqual(["https://cdn.test/a.m3u8", "https://cdn.test/b.m3u8"]);
+    expect(out.every((e) => /\.m3u8(\?|$)/i.test(e.url))).toBe(true);
+  });
+
+  it("dedupes episode URLs within the selected group", () => {
+    const out = parsePlayUrl("第1集$https://cdn.test/a.m3u8#第1集重播$https://cdn.test/a.m3u8");
+    expect(out.map((e) => e.url)).toEqual(["https://cdn.test/a.m3u8"]);
+  });
+
+  it("filters stray HTML URLs inside an .m3u8 group and picks the largest .m3u8 group", () => {
+    const small = "第1集$https://cdn.test/a.m3u8";
+    const big = "第1集$https://cdn.test/a.m3u8#第2集$https://cdn.test/b.m3u8#广告$https://play.site/share/xyz";
+    const out = parsePlayUrl(`${small}$$$${big}`);
+    expect(out.map((e) => e.url)).toEqual(["https://cdn.test/a.m3u8", "https://cdn.test/b.m3u8"]);
+  });
+
+  it("falls back to the largest .mp4 group when no .m3u8 exists", () => {
+    const htmlGroup = "第1集$https://play.site/share/abc123";
+    const mp4Group = "第1集$https://cdn.test/a.mp4#第2集$https://cdn.test/b.mp4";
+    const out = parsePlayUrl(`${htmlGroup}$$$${mp4Group}`);
+    expect(out.map((e) => e.url)).toEqual(["https://cdn.test/a.mp4", "https://cdn.test/b.mp4"]);
+  });
+
+  it("returns [] when only HTML player links exist", () => {
+    expect(parsePlayUrl("第1集$https://play.site/share/abc123#第2集$https://play.site/share/def456")).toEqual([]);
+    expect(parsePlayUrl("")).toEqual([]);
   });
 });
 

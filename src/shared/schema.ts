@@ -120,6 +120,7 @@ export type VideoItem = z.infer<typeof VideoItemSchema>;
 export const EpisodeSchema = z.object({
   name: z.string().min(1),
   url: z.string().min(1),
+  proxyUrl: z.string().optional(),
 });
 export type Episode = z.infer<typeof EpisodeSchema>;
 

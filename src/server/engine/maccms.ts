@@ -77,19 +77,66 @@ function toVideo(source: string, v: RawVod): VideoItem | null {
   };
 }
 
-/** "ep1$url#ep2$url$$$group..." -> flat episode list. */
-export function parsePlayUrl(playUrl: string): Episode[] {
+const M3U8_RE = /\.m3u8(\?|$)/i;
+const MP4_RE = /\.mp4(\?|$)/i;
+const HTTP_RE = /^https?:\/\//i;
+
+function parseGroupEpisodes(group: string): Episode[] {
   const out: Episode[] = [];
-  for (const group of playUrl.split("$$$")) {
-    for (const part of group.split("#")) {
-      const idx = part.indexOf("$");
-      if (idx <= 0) continue;
-      const name = part.slice(0, idx).trim();
-      const url = part.slice(idx + 1).trim();
-      if (name && url) out.push({ name, url });
-    }
+  for (const part of group.split("#")) {
+    const idx = part.indexOf("$");
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const url = part.slice(idx + 1).trim();
+    if (!name || !url) continue;
+    if (!HTTP_RE.test(url)) continue;
+    out.push({ name, url });
   }
   return out;
+}
+
+function dedupByUrl(eps: Episode[]): Episode[] {
+  const seen = new Set<string>();
+  const out: Episode[] = [];
+  for (const ep of eps) {
+    if (seen.has(ep.url)) continue;
+    seen.add(ep.url);
+    out.push(ep);
+  }
+  return out;
+}
+
+/**
+ * "ep1$url#ep2$url$$$group..." -> episode list from the best line group.
+ * Priority: largest .m3u8 group (stray non-video HTML URLs filtered out),
+ * then largest .mp4 group. Pure HTML player links never leak into episodes[].
+ */
+export function parsePlayUrl(playUrl: string): Episode[] {
+  const groups = playUrl
+    .split("$$$")
+    .map((g) => parseGroupEpisodes(g))
+    .filter((g) => g.length > 0);
+  if (groups.length === 0) return [];
+  const isVideoUrl = (u: string): boolean => M3U8_RE.test(u) || MP4_RE.test(u);
+  const m3u8Candidates = groups
+    .map((eps) => ({ eps, m3u8: eps.filter((e) => M3U8_RE.test(e.url)) }))
+    .filter((c) => c.m3u8.length > 0);
+  if (m3u8Candidates.length > 0) {
+    m3u8Candidates.sort((a, b) => b.m3u8.length - a.m3u8.length);
+    const best = m3u8Candidates[0]!.eps.filter((e) => isVideoUrl(e.url));
+    const m3u8Only = best.filter((e) => M3U8_RE.test(e.url));
+    return dedupByUrl(m3u8Only.length > 0 ? m3u8Only : best);
+  }
+  const mp4Candidates = groups
+    .map((eps) => ({ eps, mp4: eps.filter((e) => MP4_RE.test(e.url)) }))
+    .filter((c) => c.mp4.length > 0);
+  if (mp4Candidates.length > 0) {
+    mp4Candidates.sort((a, b) => b.mp4.length - a.mp4.length);
+    const best = mp4Candidates[0]!.eps.filter((e) => isVideoUrl(e.url));
+    const mp4Only = best.filter((e) => MP4_RE.test(e.url));
+    return dedupByUrl(mp4Only.length > 0 ? mp4Only : best);
+  }
+  return [];
 }
 
 /** Title dedup: first occurrence wins (case-insensitive). */

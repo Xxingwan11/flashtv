@@ -25,9 +25,11 @@ export function PlayerView(p: Props) {
   const [alts, setAlts] = useState<Alt[]>([]);
   const [health, setHealth] = useState<Record<string, SourceHealth>>({});
   const [proxy, setProxy] = useState(p.source !== "emby");
-  const [danmakuOn, setDanmakuOn] = useState(!!p.danmuApiUrl);
-  const [danmaku, setDanmaku] = useState<string[]>([]);
+  const [danmakuOn, setDanmaku] = useState(!!p.danmuApiUrl);
+  const [danmaku, setDanmakuLines] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [directFallback, setDirectFallback] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<{ destroy: () => void } | null>(null);
   const saveRef = useRef<() => void>(() => undefined);
@@ -84,7 +86,14 @@ export function PlayerView(p: Props) {
   const episodes = detail?.episodes ?? [];
   const ep = episodes[epIndex];
   const rawUrl = ep?.url ?? "";
-  const playUrl = rawUrl ? playbackUrl(rawUrl, { proxy }) : "";
+  const usingProxy = proxy && !directFallback;
+  const playUrl = rawUrl ? (usingProxy ? (ep?.proxyUrl || playbackUrl(rawUrl, { proxy: true })) : rawUrl) : "";
+
+  useEffect(() => {
+    setDirectFallback(false);
+    setFallbackNotice(false);
+    setError("");
+  }, [rawUrl, proxy, epIndex]);
 
   const save = useCallback(() => {
     const v = boxRef.current?.querySelector("video");
@@ -105,19 +114,34 @@ export function PlayerView(p: Props) {
 
   useEffect(() => {
     if (p.danmuApiUrl && danmakuOn && ep) {
-      void loadDanmaku(p.danmuApiUrl, detail?.title ?? p.title, ep.name).then(setDanmaku);
+      void loadDanmaku(p.danmuApiUrl, detail?.title ?? p.title, ep.name).then(setDanmakuLines);
     } else {
-      setDanmaku([]);
+      setDanmakuLines([]);
     }
   }, [p.danmuApiUrl, danmakuOn, ep, detail?.title, p.title]);
+
+  const usingProxyRef = useRef(usingProxy);
+  usingProxyRef.current = usingProxy;
+  const directFallbackRef = useRef(directFallback);
+  directFallbackRef.current = directFallback;
 
   useEffect(() => {
     let dead = false;
     let timer: ReturnType<typeof setInterval> | undefined;
+    let hlsRef: { destroy: () => void } | null = null;
     playerRef.current?.destroy();
     playerRef.current = null;
     if (!playUrl || !boxRef.current) return () => undefined;
     const mount = boxRef.current;
+    const fallBackOnce = (): void => {
+      if (directFallbackRef.current) return;
+      directFallbackRef.current = true;
+      setDirectFallback(true);
+      setFallbackNotice(true);
+    };
+    const failDirect = (): void => {
+      setError("播放失败：代理与直连均无法播放，请尝试切换其他源，或使用 IINA / Infuse / VLC 打开播放");
+    };
     void (async () => {
       const [{ default: Artplayer }, { default: Hls }] = await Promise.all([
         import("artplayer"),
@@ -136,6 +160,12 @@ export function PlayerView(p: Props) {
           m3u8: (video: HTMLVideoElement, url: string) => {
             if (Hls.isSupported()) {
               const hls = new Hls({ enableWorker: true });
+              hlsRef = hls as unknown as { destroy: () => void };
+              hls.on(Hls.Events.ERROR, (_ev: unknown, data: { fatal?: boolean; type?: string }) => {
+                if (!data?.fatal) return;
+                if (usingProxyRef.current) fallBackOnce();
+                else failDirect();
+              });
               hls.loadSource(url);
               hls.attachMedia(video);
             } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
@@ -145,12 +175,21 @@ export function PlayerView(p: Props) {
         },
       });
       player.on("pause", () => saveRef.current());
+      player.on("error", () => {
+        if (usingProxyRef.current) fallBackOnce();
+        else failDirect();
+      });
       playerRef.current = player as unknown as { destroy: () => void };
       timer = setInterval(() => saveRef.current(), 15000);
     })();
     return () => {
       dead = true;
       if (timer) clearInterval(timer);
+      try {
+        hlsRef?.destroy();
+      } catch {
+        /* ignore hls teardown errors */
+      }
       playerRef.current?.destroy();
       playerRef.current = null;
     };
@@ -162,55 +201,75 @@ export function PlayerView(p: Props) {
   };
 
   return (
-    <div className="pt-4 md:pt-6">
-      <div className="mb-3 flex items-center gap-3">
-        <button type="button" onClick={p.onBack} aria-label="返回" className="rounded-lg bg-panel p-2 text-mute hover:text-paper">
-          <ArrowLeft className="h-4 w-4" />
-        </button>
-        <h1 className="truncate text-base font-semibold md:text-lg">{detail?.title ?? p.title}</h1>
-        <button
-          type="button"
-          onClick={p.onToggleFav}
-          aria-label="收藏"
-          className={`ml-auto rounded-lg p-2 ${p.isFav ? "text-accent" : "text-mute hover:text-paper"}`}
-        >
-          <Heart className={`h-5 w-5 ${p.isFav ? "fill-current" : ""}`} />
-        </button>
-      </div>
+    <div className="w-full px-4 pt-4 md:px-10 md:pt-6">
+      <div className="mx-auto w-full max-w-[1440px]">
+        <div className="mb-3 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={p.onBack}
+            aria-label="返回"
+            className="rounded-xl border border-white/[0.08] bg-[#141720] p-2 text-[#94A3B8] hover:text-white"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+          <h1 className="truncate text-base font-semibold md:text-lg">{detail?.title ?? p.title}</h1>
+          <button
+            type="button"
+            onClick={p.onToggleFav}
+            aria-label="收藏"
+            className={`ml-auto rounded-xl border border-white/[0.08] bg-[#141720] p-2 ${
+              p.isFav ? "text-[#F59E0B]" : "text-[#94A3B8] hover:text-white"
+            }`}
+          >
+            <Heart className={`h-5 w-5 ${p.isFav ? "fill-current" : ""}`} />
+          </button>
+        </div>
 
-      {error && <p className="mb-3 rounded-xl border border-white/[0.08] bg-panel p-4 text-sm text-red-400">{error}</p>}
-
-      <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-black">
-        {playUrl ? (
-          <div ref={boxRef} className="aspect-video w-full" />
-        ) : (
-          <div className="flex aspect-video w-full items-center justify-center text-sm text-mute">
-            {detail ? "暂无可播放的剧集" : "加载中…"}
-          </div>
+        {error && (
+          <p className="mb-3 rounded-2xl border border-white/[0.08] bg-[#141720] p-4 text-sm text-red-400">
+            {error}
+          </p>
         )}
-        <DanmakuOverlay lines={danmaku} enabled={danmakuOn} />
-      </div>
 
-      <PlayerControls
-        episodes={episodes}
-        epIndex={epIndex}
-        onEp={setEpIndex}
-        alts={alts}
-        latencyOf={lat}
-        onSwitch={(a) => p.onSwitch(a.source, a.id, p.title, a.cover)}
-        proxy={proxy}
-        isEmby={p.source === "emby"}
-        onToggleProxy={() => setProxy((v) => !v)}
-        danmakuAvailable={!!p.danmuApiUrl}
-        danmakuOn={danmakuOn}
-        danmakuCount={danmaku.length}
-        onToggleDanmaku={() => setDanmakuOn((v) => !v)}
-      />
+        <div className="mx-auto w-full max-w-[1440px] overflow-hidden rounded-2xl border border-white/[0.06] bg-black shadow-2xl">
+          <div className="relative">
+            {playUrl ? (
+              <div ref={boxRef} className="aspect-video w-full" />
+            ) : (
+              <div className="flex aspect-video w-full items-center justify-center text-sm text-[#94A3B8]">
+                {detail ? "暂无可播放的剧集" : "加载中…"}
+              </div>
+            )}
+            <DanmakuOverlay lines={danmaku} enabled={danmakuOn} />
+            {fallbackNotice && playUrl && (
+              <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-white/10 bg-black/70 px-3 py-1 text-xs text-white">
+                已自动切换直连播放
+              </div>
+            )}
+          </div>
+        </div>
 
-      {detail?.desc && <p className="mt-4 text-[13px] leading-relaxed text-mute">{detail.desc}</p>}
+        <PlayerControls
+          episodes={episodes}
+          epIndex={epIndex}
+          onEp={setEpIndex}
+          alts={alts}
+          latencyOf={lat}
+          onSwitch={(a) => p.onSwitch(a.source, a.id, p.title, a.cover)}
+          proxy={proxy}
+          isEmby={p.source === "emby"}
+          onToggleProxy={() => setProxy((v) => !v)}
+          danmakuAvailable={!!p.danmuApiUrl}
+          danmakuOn={danmakuOn}
+          danmakuCount={danmaku.length}
+          onToggleDanmaku={() => setDanmaku((v) => !v)}
+        />
 
-      <div className="mt-4">
-        <ExternalPlayerBar url={playUrl} title={ep ? `${p.title} ${ep.name}` : p.title} />
+        {detail?.desc && <p className="mt-4 text-[13px] leading-relaxed text-[#94A3B8]">{detail.desc}</p>}
+
+        <div className="mt-4 pb-2">
+          <ExternalPlayerBar url={playUrl} title={ep ? `${p.title} ${ep.name}` : p.title} />
+        </div>
       </div>
     </div>
   );

@@ -1,12 +1,11 @@
-import { LogIn, LogOut } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AuthModal } from "./components/AuthModal.js";
 import { Layout, type Tab } from "./components/Layout.js";
 import { OnboardingModal } from "./components/OnboardingModal.js";
 import { api, setUnauthorizedHandler } from "./lib/api.js";
-import type { FavoriteItem, SiteConfig, VideoItem, WatchProgress } from "./lib/types.js";
+import type { DiscoverResult, FavoriteItem, SiteConfig, VideoItem, WatchProgress } from "./lib/types.js";
 import { AdminView } from "./views/AdminView.js";
-import { HomeView } from "./views/HomeView.js";
+import { HomeView, type HomeCategory } from "./views/HomeView.js";
 import { PlayerView } from "./views/PlayerView.js";
 import { SearchView } from "./views/SearchView.js";
 
@@ -19,6 +18,12 @@ interface PlayTarget {
 
 const DEFAULT_SITE: SiteConfig = { siteName: "FlashTV", announcement: "", m3u8AdRules: [] };
 
+const TAB_CATEGORY: Partial<Record<Tab, HomeCategory>> = {
+  movies: "movies",
+  series: "series",
+  anime: "anime",
+};
+
 export function App() {
   const [tab, setTab] = useState<Tab>("home");
   const [role, setRole] = useState("");
@@ -30,7 +35,14 @@ export function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authHint, setAuthHint] = useState<string | undefined>(undefined);
   const [onboarding, setOnboarding] = useState(false);
-  const [discover, setDiscover] = useState<VideoItem[]>([]);
+  const [discover, setDiscover] = useState<DiscoverResult>({
+    source: "",
+    hero: null,
+    movies: [],
+    series: [],
+    anime: [],
+    items: [],
+  });
   const [discoverLoading, setDiscoverLoading] = useState(true);
 
   useEffect(() => {
@@ -60,7 +72,16 @@ export function App() {
     if (cfg) setSite(cfg);
     if (fav) setFavorites(fav.favorites);
     if (prog) setProgress(prog.progress);
-    if (disc) setDiscover(disc.items);
+    if (disc) {
+      setDiscover({
+        source: disc.source,
+        hero: disc.hero ?? null,
+        movies: disc.movies ?? [],
+        series: disc.series ?? [],
+        anime: disc.anime ?? [],
+        items: disc.items,
+      });
+    }
     setDiscoverLoading(false);
     if (src && src.sources.length === 0 && me?.role === "admin") setOnboarding(true);
   }, []);
@@ -79,6 +100,20 @@ export function App() {
     setTab("player");
   };
 
+  const addFavorite = async (source: string, videoId: string, title: string, cover: string): Promise<void> => {
+    if (!role) {
+      openAuth("请先登录");
+      return;
+    }
+    const id = `${source}:${videoId}`;
+    if (favorites.some((f) => f.id === id)) return;
+    await api
+      .addFavorite({ id, source, videoId, title, cover })
+      .catch(() => undefined);
+    const fav = await api.favorites().catch(() => null);
+    if (fav) setFavorites(fav.favorites);
+  };
+
   const toggleFav = async (): Promise<void> => {
     if (!play) return;
     const id = `${play.source}:${play.videoId}`;
@@ -93,43 +128,39 @@ export function App() {
     if (fav) setFavorites(fav.favorites);
   };
 
+  const homeCategory: HomeCategory =
+    tab === "movies" || tab === "series" || tab === "anime" ? (TAB_CATEGORY[tab] ?? "all") : "all";
+  const showHome = tab === "home" || tab === "movies" || tab === "series" || tab === "anime";
+
+  const items: VideoItem[] = discover.items;
+
   return (
     <Layout
       tab={tab}
       siteName={site.siteName}
       announcement={site.announcement}
       isAdmin={isAdmin}
+      role={role}
       onTab={setTab}
-      onSearchFocus={() => goSearch(query)}
+      onSearch={goSearch}
+      onLogin={() => openAuth()}
+      onLogout={() => void api.logout().then(() => setRole(""))}
     >
-      <div className="flex justify-end pt-4">
-        {role ? (
-          <button
-            type="button"
-            onClick={() => void api.logout().then(() => setRole(""))}
-            className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-panel px-3 py-1.5 text-xs text-mute hover:text-paper"
-          >
-            <LogOut className="h-3.5 w-3.5" /> {role} · 退出
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => openAuth()}
-            className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-panel px-3 py-1.5 text-xs text-mute hover:text-paper"
-          >
-            <LogIn className="h-3.5 w-3.5" /> 登录
-          </button>
-        )}
-      </div>
-
-      {tab === "home" && (
+      {showHome && (
         <HomeView
+          key={homeCategory}
+          initialCategory={homeCategory}
           continueWatching={progress}
           favorites={favorites}
-          discover={discover}
+          discover={items}
+          movies={discover.movies}
+          series={discover.series}
+          anime={discover.anime}
+          hero={discover.hero}
           discoverLoading={discoverLoading}
           onSearch={goSearch}
           onPlay={goPlay}
+          onFavorite={(s, v, t, c) => void addFavorite(s, v, t, c)}
           onRemoveFavorite={(id) =>
             void api.removeFavorite(id).then(() => api.favorites().then((f) => setFavorites(f.favorites)).catch(() => undefined))
           }

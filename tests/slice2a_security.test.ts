@@ -325,6 +325,7 @@ describe("m3u8 SSRF and caps", () => {
       fetcher: m3u8Fetch(),
       requireSignedM3u8: true,
       signingSecret: secret,
+      requireAuth: true,
     });
     const url = "https://cdn.test/index.m3u8";
     expect((await app.request(`/api/m3u8?url=${encodeURIComponent(url)}`)).status).toBe(403);
@@ -336,6 +337,25 @@ describe("m3u8 SSRF and caps", () => {
       `/api/m3u8?url=${encodeURIComponent(url)}&exp=${expired.exp}&sig=${expired.sig}`,
     );
     expect(bad.status).toBe(403);
+  });
+
+  it("authenticated session bypasses m3u8 signature requirement", async () => {
+    const storage = new MemoryStorage();
+    const app = createApp({
+      storage,
+      fetcher: m3u8Fetch(),
+      requireSignedM3u8: true,
+      signingSecret: "session-bypass-secret",
+      limiter: bigLimiter(),
+      requireAuth: true,
+    });
+    await seedUser(storage, "sess1", "sesspw", "guest");
+    const cookie = await loginCookie(app, "sess1", "sesspw");
+    const url = `/api/m3u8?url=${encodeURIComponent("https://cdn.test/index.m3u8")}`;
+    const authed = await app.request(url, { headers: cookieHeader(cookie) });
+    expect(authed.status).toBe(200);
+    expect(await authed.text()).toContain("#EXTM3U");
+    expect((await app.request(url)).status).toBe(403);
   });
 
   it("returns 429 on m3u8 rate limit", async () => {

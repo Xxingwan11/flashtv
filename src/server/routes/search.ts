@@ -17,7 +17,22 @@ export interface SearchDeps {
   fetcher?: FetchFn;
 }
 
-const DISCOVER_TTL_MS = 30 * 60 * 1000;
+const DISCOVER_TTL_MS = 6 * 60 * 60 * 1000;
+const DISCOVER_MAX_ITEMS = 48;
+
+export interface DiscoverVideo extends VideoItem {
+  typeName?: string;
+  blurb?: string;
+}
+
+export interface DiscoverResult {
+  source: string;
+  hero: DiscoverVideo | null;
+  movies: DiscoverVideo[];
+  series: DiscoverVideo[];
+  anime: DiscoverVideo[];
+  items: DiscoverVideo[];
+}
 
 interface RawDiscoverVod {
   vod_id?: unknown;
@@ -25,20 +40,39 @@ interface RawDiscoverVod {
   vod_pic?: unknown;
   vod_year?: unknown;
   vod_remarks?: unknown;
+  vod_class?: unknown;
+  type_name?: unknown;
+  vod_blurb?: unknown;
+  vod_content?: unknown;
 }
 
-function toDiscoverVideo(source: string, v: RawDiscoverVod): VideoItem | null {
+function stripHtml(raw: unknown): string {
+  if (typeof raw !== "string" || raw.length === 0) return "";
+  const noTags = raw.replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/gi, " ");
+  return noTags.replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
+function toDiscoverVideo(source: string, v: RawDiscoverVod): DiscoverVideo | null {
   const id = String(v.vod_id ?? "").trim();
   const title = String(v.vod_name ?? "").trim();
   if (!id || !title) return null;
+  const typeName =
+    typeof v.vod_class === "string" && v.vod_class.trim()
+      ? v.vod_class.trim()
+      : typeof v.type_name === "string"
+        ? v.type_name.trim()
+        : "";
+  const blurb = stripHtml(v.vod_blurb ?? v.vod_content ?? "");
   return {
     source,
     id,
     title,
     cover: typeof v.vod_pic === "string" ? v.vod_pic : "",
-    desc: "",
+    desc: blurb,
     year: v.vod_year != null ? String(v.vod_year) : "",
     remarks: typeof v.vod_remarks === "string" ? v.vod_remarks : "",
+    typeName,
+    blurb,
   };
 }
 
@@ -51,6 +85,31 @@ function discoverList(payload: unknown): RawDiscoverVod[] {
     }
   }
   return [];
+}
+
+const MOVIE_RE = /电影|动作|科幻|喜剧|爱情|剧情|恐怖|战争|纪录/;
+const SERIES_RE = /剧|连续剧|国产|美剧|韩剧|日剧|港台|综艺/;
+const ANIME_RE = /动漫|番剧|动画/;
+
+function matchCategory(typeName: string, re: RegExp): boolean {
+  return typeName.length > 0 && re.test(typeName);
+}
+
+function categorize(items: DiscoverVideo[]): Pick<DiscoverResult, "hero" | "movies" | "series" | "anime"> {
+  const movies = items.filter((v) => matchCategory(v.typeName ?? "", MOVIE_RE));
+  const series = items.filter((v) => matchCategory(v.typeName ?? "", SERIES_RE));
+  const anime = items.filter((v) => matchCategory(v.typeName ?? "", ANIME_RE));
+  const hero = items.find((v) => typeof v.cover === "string" && /^https?:\/\//i.test(v.cover)) ?? null;
+  const fill = (list: DiscoverVideo[], start: number, n = 12): DiscoverVideo[] => {
+    if (list.length > 0 || items.length === 0) return list.slice(0, 24);
+    return items.slice(start, start + n);
+  };
+  return {
+    hero,
+    movies: fill(movies, 0),
+    series: fill(series, 12),
+    anime: fill(anime, 24),
+  };
 }
 
 type Vars = { uid?: string; role?: string };
@@ -69,11 +128,14 @@ async function activeSources(storage: StorageAdapter): Promise<MaccmsSource[]> {
 
 export function registerSearch(app: Hono, deps: SearchDeps): void {
   const client = () => deps.maccms ?? new MaccmsClient();
-  const discoverCache = new LruTtlCache<{ source: string; items: VideoItem[] }>(50, DISCOVER_TTL_MS);
+  const discoverCache = new LruTtlCache<DiscoverResult | { source: string; items: VideoItem[] }>(
+    50,
+    DISCOVER_TTL_MS,
+  );
 
   app.get("/api/discover", async (c) => {
     const role = roleOf(c);
-    const key = `discover:${role}`;
+    const key = `discover:v2:${role}`;
     const cached = discoverCache.get(key);
     if (cached) return c.json(cached);
     const empty = { source: "", items: [] as VideoItem[] };
@@ -86,28 +148,40 @@ export function registerSearch(app: Hono, deps: SearchDeps): void {
     const down = new Set(health.filter((h) => h.status === "down").map((h) => h.sourceId));
     const picked = visible.filter((s) => !down.has(s.id)).slice(0, 3);
     if (picked.length === 0) return c.json(empty);
-    const collected: VideoItem[] = [];
+    const seen = new Set<string>();
+    const collected: DiscoverVideo[] = [];
     let firstSource = "";
     for (const s of picked) {
-      if (collected.length >= 24) break;
+      if (collected.length >= DISCOVER_MAX_ITEMS) break;
       const sep = s.api.includes("?") ? "&" : "?";
-      try {
-        const { text } = await safeFetchText(`${s.api}${sep}ac=detail&pg=1`, {
-          maxBytes: MAX_JSON_BYTES,
-          fetcher: deps.fetcher,
-          timeoutMs: 3000,
-        });
-        const videos = discoverList(JSON.parse(text) as unknown)
-          .map((v) => toDiscoverVideo(s.id, v))
-          .filter((v) => v !== null);
-        if (videos.length > 0 && !firstSource) firstSource = s.id;
-        collected.push(...videos);
-      } catch {
-        /* unhealthy source: skip */
+      for (const pg of [1, 2]) {
+        if (collected.length >= DISCOVER_MAX_ITEMS) break;
+        try {
+          const { text } = await safeFetchText(`${s.api}${sep}ac=detail&pg=${pg}`, {
+            maxBytes: MAX_JSON_BYTES,
+            fetcher: deps.fetcher,
+            timeoutMs: 3000,
+          });
+          const videos = discoverList(JSON.parse(text) as unknown)
+            .map((v) => toDiscoverVideo(s.id, v))
+            .filter((v) => v !== null);
+          if (videos.length > 0 && !firstSource) firstSource = s.id;
+          for (const v of videos) {
+            const k = `${v.source}:${v.id}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            collected.push(v);
+            if (collected.length >= DISCOVER_MAX_ITEMS) break;
+          }
+        } catch {
+          /* unhealthy source page: skip */
+        }
       }
     }
+    if (collected.length === 0) return c.json(empty);
     collected.sort((a, b) => (b.cover ? 1 : 0) - (a.cover ? 1 : 0));
-    const result = { source: firstSource, items: collected.slice(0, 24) };
+    const { hero, movies, series, anime } = categorize(collected);
+    const result: DiscoverResult = { source: firstSource, hero, movies, series, anime, items: collected };
     discoverCache.set(key, result);
     return c.json(result);
   });
