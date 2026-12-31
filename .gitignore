@@ -13,3 +13,4 @@ wrangler/.dev/
 # Guard against global `lib/` ignore (see core.excludesFile): keep web client modules tracked.
 !src/web/lib/
 !src/web/lib/**
+.codegraph/
